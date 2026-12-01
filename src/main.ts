@@ -12,9 +12,21 @@ export default class SyncPrivacyPlugin extends Plugin {
       loadSettings: async () => (await this.loadData()) as Partial<Settings> | null,
       saveSettings: (s) => this.saveData(s),
       notify: (m) => new Notice(m, 0),
+      hashFile: (p) => this.hashFile(p),
     });
     this.addSettingTab(new SyncPrivacySettingTab(this.app, this));
     this.app.workspace.onLayoutReady(() => void this.engine.start());
+  }
+
+  /** SHA-256 hex of the file's bytes, the hash Obsidian Sync uses. */
+  private async hashFile(path: string): Promise<string | null> {
+    try {
+      const data = await this.app.vault.adapter.readBinary(path);
+      const digest = await crypto.subtle.digest("SHA-256", data);
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return null;
+    }
   }
 
   onunload(): void {

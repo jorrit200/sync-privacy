@@ -31,6 +31,7 @@ function start(d: Awaited<ReturnType<typeof device>>, debounceMs?: number) {
     loadSettings: async () => ({ trackedTags: ["personal"] }),
     saveSettings: async () => {},
     notify: () => {},
+    hashFile: async () => null,
     debounceMs,
   });
   return engine.start().then(() => engine);
