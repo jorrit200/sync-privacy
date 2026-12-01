@@ -1,0 +1,32 @@
+{
+  "name": "sync-privacy",
+  "version": "0.0.0",
+  "description": "Privacy controls for Obsidian Sync: keep notes with chosen tags off chosen devices",
+  "scripts": {
+    "build": "node esbuild.config.mjs && cp manifest.json dist/",
+    "dev": "node esbuild.config.mjs --watch",
+    "typecheck": "tsc -p tsconfig.json",
+    "test": "node --test \"test/*.test.ts\""
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/jorrit200/sync-privacy.git"
+  },
+  "type": "module",
+  "bugs": {
+    "url": "https://github.com/jorrit200/sync-privacy/issues"
+  },
+  "homepage": "https://github.com/jorrit200/sync-privacy#readme",
+  "license": "MIT",
+  "author": "jorrit200",
+  "private": true,
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "esbuild": "^0.28.2",
+    "obsidian": "^1.14.4",
+    "typescript": "^7.0.2"
+  },
+  "allowScripts": {
+    "esbuild": false
+  }
+}
