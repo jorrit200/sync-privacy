@@ -6,7 +6,8 @@
     "build": "node esbuild.config.mjs && cp manifest.json dist/",
     "dev": "node esbuild.config.mjs --watch",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/*.test.ts\""
+    "test": "node --test \"test/*.test.ts\"",
+    "measure": "node scripts/measure.ts"
   },
   "repository": {
     "type": "git",
