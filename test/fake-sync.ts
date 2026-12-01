@@ -268,6 +268,18 @@ export class FakeSync {
         }
         return accept();
       }
+      if (E && x.hash === E.hash) {
+        // Unchanged locally since the last sync: take the remote version.
+        this.log("Downloading", k);
+        this.disk.write(k, this.server.pull(y.uid));
+        return accept();
+      }
+      if (E && y.hash === E.hash) {
+        // Changed locally, nothing new remotely: keep the local edit.
+        this.log("Rejected server change", k);
+        return accept(true);
+      }
+      // Changed on both sides. The real app merges markdown; remote wins here.
       this.log("Downloading", k);
       this.disk.write(k, this.server.pull(y.uid));
       return accept();
