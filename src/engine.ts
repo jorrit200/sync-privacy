@@ -628,7 +628,10 @@ export class SyncPrivacy {
     if (!tags) return;
     this.own.delete(path);
     this.held.delete(path);
-    if (this.blockList.length && [...tags].some((t) => this.blockList.some((b) => carries(t, b)))) this.releasing.add(path);
+    // A note written here that is deleted here stays allowed until Sync has pushed the
+    // deletion. A blocked copy is never released: Sync doesn't push its deletion.
+    const exempt = !this.blocked.has(path);
+    if (exempt && this.blockList.length && [...tags].some((t) => this.blockList.some((b) => carries(t, b)))) this.releasing.add(path);
     this.scheduleWrite();
     this.refilter();
   }

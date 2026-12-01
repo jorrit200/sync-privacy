@@ -258,6 +258,23 @@ describe("blocking", () => {
     assert.equal(work.read("r.md"), note([P], "v1"), "later versions stay off");
   });
 
+  test("FR-11 a removed tagged copy stays removed", async () => {
+    const { world, home, work } = await setup();
+    await home.write("t.md", note([P], "v1"));
+    await world.settle();
+    await work.disable();
+    await world.settle();
+    await work.enable();
+    await world.settle();
+    assert.deepEqual(work.engine!.status().existingCopies, ["t.md"]);
+    await work.engine!.removeExistingCopies();
+    await world.settle();
+    assert.ok(!work.has("t.md"), "not downloaded again");
+    assert.ok(work.engine!.status().blockedCount >= 1);
+    assert.ok(home.has("t.md"));
+    assert.ok(!deletedOnServer(world, "t.md"));
+  });
+
   test("FR-12 devices without a block list sync tagged notes normally", async () => {
     const { world, home, work } = await setup();
     const phone = await world.device("phone");
