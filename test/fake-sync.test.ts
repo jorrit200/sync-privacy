@@ -69,3 +69,16 @@ test("pause is persisted for the next app start", async () => {
   const again = new FakeApp("a", server, a.vault.files, new Map(), a.sync.persisted!);
   assert.equal(again.sync.pause, true);
 });
+
+test("synchash records the content last exchanged with the server", async () => {
+  const { a, b, settle } = await pair();
+  await a.vault.create("s.md", "one");
+  await settle();
+  const h = a.sync.serverFiles["s.md"]!.hash;
+  assert.equal(a.sync.localFiles["s.md"]!.synchash, h, "set on upload");
+  assert.equal(b.sync.localFiles["s.md"]!.synchash, h, "set on download");
+  await b.vault.modify(b.vault.getAbstractFileByPath("s.md")!, "two");
+  b.sync.scanFiles();
+  assert.equal(b.sync.localFiles["s.md"]!.synchash, h, "a local edit keeps it");
+  assert.notEqual(b.sync.localFiles["s.md"]!.hash, h);
+});
