@@ -1,0 +1,350 @@
+import assert from "node:assert/strict";
+import { describe, test } from "node:test";
+import { type Device, World, note } from "./harness.ts";
+
+const P = "personal";
+
+/** A writer device "home" (no block list) and a blocking device "work" blocking #personal. */
+async function setup(opts: { work?: boolean } = {}) {
+  const world = new World();
+  const home = await world.device("home");
+  await home.engine!.setTrackedTags([P]);
+  let work: Device | undefined;
+  if (opts.work !== false) {
+    work = await world.device("work");
+    await work.engine!.setTrackedTags([P]);
+    await work.engine!.setBlockList([P]);
+  }
+  await world.settle();
+  return { world, home, work: work! };
+}
+
+/** True when the path is gone or marked deleted on the server. */
+function deletedOnServer(world: World, path: string): boolean {
+  const f = world.server.files[path];
+  return !f || f.deleted;
+}
+
+describe("manifest", () => {
+  test("FR-1 a manifest note is kept in the vault and synced", async () => {
+    const { world, home, work } = await setup();
+    await home.write("diary.md", note([P]));
+    await world.settle();
+    const m = home.engine!.manifestPath;
+    assert.ok(home.has(m), "manifest exists on the writer");
+    assert.ok(world.server.current(m) !== null, "manifest is on the server");
+    assert.ok(work.has(m), "manifest reached the blocking device");
+    assert.equal(work.engine!.status().blockedCount, 1);
+  });
+
+  test("FR-2 gaining a tracked tag blocks the note", async () => {
+    const { world, home, work } = await setup();
+    await home.write("a.md", note([], "hello"));
+    await world.settle();
+    assert.ok(work.has("a.md"));
+    await home.write("b.md", note([], "untagged first"));
+    await world.settle();
+    await home.write("b.md", note([], "now #personal inline"));
+    await world.settle();
+    assert.equal(work.engine!.status().blockedCount, 1);
+    assert.notEqual(work.read("b.md"), home.read("b.md"), "tagged version never reaches work");
+  });
+
+  test("FR-2 nested and differently cased tags count", async () => {
+    const { world, home, work } = await setup();
+    await home.write("n.md", note(["Personal/health"]));
+    await home.write("i.md", note([], "about #PERSONAL/family"));
+    await world.settle();
+    assert.ok(!work.has("n.md"));
+    assert.ok(!work.has("i.md"));
+    assert.equal(work.engine!.status().blockedCount, 2);
+  });
+
+  test("FR-2 renaming a blocked note keeps it blocked", async () => {
+    const { world, home, work } = await setup();
+    await home.write("old.md", note([P]));
+    await world.settle();
+    await home.rename("old.md", "dir/new.md");
+    await world.settle();
+    assert.ok(!work.has("old.md"));
+    assert.ok(!work.has("dir/new.md"));
+    assert.ok(world.server.current("dir/new.md") !== null);
+  });
+
+  test("FR-2 deleting a blocked note removes it from the manifest", async () => {
+    const { world, home, work } = await setup();
+    await home.write("gone.md", note([P]));
+    await world.settle();
+    assert.equal(work.engine!.status().blockedCount, 1);
+    await home.remove("gone.md");
+    await world.settle();
+    assert.equal(work.engine!.status().blockedCount, 0);
+  });
+
+  test("FR-2 changing the tracked tags rebuilds the manifest", async () => {
+    const { world, home, work } = await setup();
+    await work.engine!.setBlockList([P, "health"]);
+    await home.engine!.setTrackedTags([P, "health"]);
+    await work.engine!.setTrackedTags([P, "health"]);
+    await world.settle();
+    await home.write("h.md", note(["health"]));
+    await world.settle();
+    assert.ok(!work.has("h.md"));
+    await home.engine!.setTrackedTags([P]);
+    await work.engine!.setTrackedTags([P]);
+    await world.settle();
+    assert.ok(work.has("h.md"), "no longer tracked, so no longer blocked");
+  });
+
+  test("FR-3 writers produce byte-identical manifests", async () => {
+    const { world, home } = await setup({ work: false });
+    const phone = await world.device("phone");
+    await phone.engine!.setTrackedTags([P]);
+    await home.write("a.md", note([P]));
+    await phone.write("b.md", note([P]));
+    await home.write("c.md", note(["other"]));
+    await world.settle();
+    const m = home.engine!.manifestPath;
+    assert.equal(home.read(m), phone.read(m));
+    assert.equal(home.read(m), world.server.current(m));
+  });
+
+  test("FR-4 the manifest does not show note paths in plain text", async () => {
+    const { world, home } = await setup();
+    await home.write("Secret diary/Why I like her.md", note([P]));
+    await world.settle();
+    const m = home.read(home.engine!.manifestPath)!;
+    assert.ok(!m.includes("Why I like her"));
+    assert.ok(!m.includes("Secret diary"));
+  });
+
+  test("FR-5 a corrupt manifest is rebuilt, not read as empty", async () => {
+    const { world, home, work } = await setup();
+    await home.write("x.md", note([P]));
+    await world.settle();
+    await home.write(home.engine!.manifestPath, "garbage");
+    await world.settle();
+    assert.equal(work.engine!.status().blockedCount, 1);
+    assert.ok(!work.has("x.md"));
+  });
+});
+
+describe("blocking", () => {
+  test("FR-6 the block list is per device and not in the synced settings", async () => {
+    const { world, home, work } = await setup();
+    assert.deepEqual(home.engine!.status().blockList, []);
+    assert.deepEqual(work.engine!.status().blockList, [P]);
+    const other = await world.device("other", "missing");
+    other.settings = structuredClone(work.settings);
+    await other.enable();
+    assert.deepEqual(other.engine!.status().blockList, [], "synced settings carry no block list");
+    await work.restart();
+    assert.deepEqual(work.engine!.status().blockList, [P], "survives a restart");
+  });
+
+  test("FR-7 new and changed blocked notes are not downloaded", async () => {
+    const { world, home, work } = await setup();
+    await home.write("p.md", note([P], "v1"));
+    await world.settle();
+    await home.write("p.md", note([P], "v2"));
+    await world.settle();
+    assert.ok(!work.has("p.md"));
+    assert.ok(work.sync.syncLog.every((l) => l.file !== "p.md"), "never touched by work's sync");
+  });
+
+  test("FR-7 a first sync of the vault skips blocked notes", async () => {
+    const { world, home } = await setup({ work: false });
+    await home.write("p.md", note([P]));
+    await home.write("q.md", note([]));
+    await world.settle();
+    const fresh = await world.device("fresh", "enabled", { syncPaused: true });
+    await fresh.engine!.setBlockList([P]);
+    fresh.sync.setPause(false);
+    await world.settle();
+    assert.ok(fresh.has("q.md"));
+    assert.ok(!fresh.has("p.md"));
+  });
+
+  test("FR-8 a pending manifest is downloaded before other pending files", async () => {
+    const { world, home, work } = await setup();
+    await home.write("a.md", note([], "plain"));
+    await world.settle();
+    await work.quit();
+    await home.write("a.md", note([P], "now private"));
+    await home.write("b.md", note([P], "new private"));
+    await world.settle();
+    await work.boot();
+    await world.settle();
+    assert.notEqual(work.read("a.md"), home.read("a.md"));
+    assert.ok(!work.has("b.md"));
+  });
+
+  test("FR-9 the manifest is uploaded before a newly tagged note", async () => {
+    const { world, home } = await setup();
+    await home.write("t.md", note([], "plain"));
+    await world.settle();
+    const from = world.server.log.length;
+    await home.write("t.md", note([P], "tagged"));
+    await world.settle();
+    const pushes = world.server.log.slice(from).map((f) => f.path);
+    const m = home.engine!.manifestPath;
+    assert.ok(pushes.includes("t.md"));
+    assert.ok(pushes.indexOf(m) >= 0 && pushes.indexOf(m) < pushes.indexOf("t.md"), pushes.join(", "));
+  });
+
+  test("FR-9 a note created with a tracked tag follows the manifest", async () => {
+    const { world, home } = await setup();
+    const from = world.server.log.length;
+    await home.write("new.md", note([P]));
+    await world.settle();
+    const pushes = world.server.log.slice(from).map((f) => f.path);
+    const m = home.engine!.manifestPath;
+    assert.ok(pushes.indexOf(m) >= 0 && pushes.indexOf(m) < pushes.indexOf("new.md"), pushes.join(", "));
+  });
+
+  test("FR-10 removing the tag downloads the note", async () => {
+    const { world, home, work } = await setup();
+    await home.write("u.md", note([P], "x"));
+    await world.settle();
+    await home.write("u.md", note([], "x"));
+    await world.settle();
+    assert.equal(work.read("u.md"), home.read("u.md"));
+    assert.ok(!deletedOnServer(world, "u.md"));
+  });
+
+  test("FR-10 emptying the block list downloads blocked notes", async () => {
+    const { world, home, work } = await setup();
+    await home.write("u.md", note([P], "x"));
+    await world.settle();
+    await work.engine!.setBlockList([]);
+    await world.settle();
+    assert.equal(work.read("u.md"), home.read("u.md"));
+    assert.ok(!deletedOnServer(world, "u.md"));
+  });
+
+  test("FR-11 existing copies stay, are listed and can be removed locally", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([], "plain"));
+    await world.settle();
+    assert.ok(work.has("e.md"));
+    await home.write("e.md", note([P], "plain"));
+    await world.settle();
+    assert.ok(work.has("e.md"), "left in place");
+    assert.deepEqual(work.engine!.status().existingCopies, ["e.md"]);
+    await work.engine!.removeExistingCopies();
+    await world.settle();
+    assert.ok(!work.has("e.md"));
+    assert.ok(home.has("e.md"));
+    assert.ok(!deletedOnServer(world, "e.md"));
+    assert.deepEqual(work.engine!.status().existingCopies, []);
+  });
+
+  test("FR-12 devices without a block list sync tagged notes normally", async () => {
+    const { world, home, work } = await setup();
+    const phone = await world.device("phone");
+    await work.write("w.md", note([P], "from work"));
+    await world.settle();
+    assert.equal(phone.read("w.md"), work.read("w.md"));
+    assert.equal(home.read("w.md"), work.read("w.md"));
+    await home.remove("w.md");
+    await world.settle();
+    assert.ok(!phone.has("w.md"));
+  });
+});
+
+describe("safety", () => {
+  test("FR-13 a restart without the plugin keeps Sync paused", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    await work.restart("crashed");
+    await world.settle();
+    assert.ok(work.sync.pause, "Sync paused without the plugin");
+    assert.ok(!deletedOnServer(world, "s.md"));
+    assert.ok(!work.has("s.md"));
+  });
+
+  test("FR-13 a normal restart resumes Sync with the filter in place", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    await work.restart();
+    await home.write("after.md", note([]));
+    await world.settle();
+    assert.ok(!work.sync.pause);
+    assert.ok(work.has("after.md"));
+    assert.ok(!work.has("s.md"));
+    assert.ok(!deletedOnServer(world, "s.md"));
+  });
+
+  test("FR-14 no sequence of changes deletes a blocked note remotely", async () => {
+    let seed = 7;
+    const rnd = (n: number) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31), seed % n);
+    const { world, home, work } = await setup();
+    const paths = ["a.md", "b.md", "c/d.md", "e.md"];
+    for (const p of paths) await home.write(p, note([P], p));
+    await world.settle();
+    for (let step = 0; step < 150; step++) {
+      const p = paths[rnd(paths.length)]!;
+      switch (rnd(8)) {
+        case 0: await home.write(p, note([P], "edit " + step)); break;
+        case 1: await home.write(p, note([], "edit " + step)); break;
+        case 2: await work.engine?.setBlockList(rnd(2) ? [P] : []); break;
+        case 3: await home.engine!.setTrackedTags(rnd(2) ? [P] : []); break;
+        case 4: await work.restart(rnd(3) ? "enabled" : "crashed"); break;
+        case 5: await work.quit(); await work.boot(); break;
+        case 6: if (work.engine) { await work.disable(); await work.enable(); } break;
+        case 7: if (work.engine) await work.engine.removeExistingCopies(); break;
+      }
+      await world.settle();
+      for (const q of paths) assert.ok(!deletedOnServer(world, q), `step ${step}: ${q} deleted remotely`);
+    }
+  });
+
+  test("FR-15 disabling the plugin downloads blocked notes, then Sync runs plainly", async () => {
+    const { world, home, work } = await setup();
+    await home.write("d.md", note([P]));
+    await world.settle();
+    await work.disable();
+    await world.settle();
+    assert.equal(work.read("d.md"), home.read("d.md"));
+    assert.ok(!work.sync.pause);
+    await work.restart("missing");
+    await home.write("later.md", note([]));
+    await world.settle();
+    assert.ok(!work.sync.pause);
+    assert.ok(work.has("later.md"));
+    assert.ok(!deletedOnServer(world, "d.md"));
+  });
+
+  test("FR-16 unexpected Sync internals install no hooks and keep Sync paused", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    await work.quit();
+    await work.boot("missing");
+    (work.sync.filter as { _allowSyncFile?: unknown })._allowSyncFile = undefined;
+    await work.enable();
+    await world.settle();
+    assert.equal(work.engine!.status().hooked, false);
+    assert.ok(work.sync.pause);
+    assert.ok(work.notices.some((n) => n.includes("_allowSyncFile")), work.notices.join("\n"));
+    assert.ok(!deletedOnServer(world, "s.md"));
+  });
+});
+
+describe("status", () => {
+  test("FR-17 status reports hooks, counts, existing copies and manifest time", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([]));
+    await world.settle();
+    await home.write("e.md", note([P]));
+    await home.write("f.md", note([P]));
+    await world.settle();
+    const s = work.engine!.status();
+    assert.equal(s.hooked, true);
+    assert.equal(s.blockedCount, 2);
+    assert.deepEqual(s.existingCopies, ["e.md"]);
+    assert.equal(typeof s.manifestUpdated, "number");
+  });
+});
