@@ -15,6 +15,17 @@ Sync decides per file from the path alone, and note contents are end-to-end encr
 
 On a device with a block list, the blocked set is every path listed under a block-listed tag (or a tag nested under one) in another device's manifest, **minus notes this device wrote itself**. A note counts as written here when this device's own manifest lists it under a block-listed tag, and it is either not on the server yet or Sync's server record says this device uploaded the latest version (`serverFiles[path].device`). Without the exemption, a note tagged on a blocking device could never be uploaded. Merely having a tagged copy isn't enough: a copy downloaded while the plugin was disabled would otherwise stay unblocked. This relies on devices having distinct Sync device names.
 
+When local edits are **unprotected** (a per-device setting), a note written here is exempt only until the server has its latest version: Sync's `localFiles[path].hash` equals `serverFiles[path].hash`. Sync clears that local hash whenever the file changes, so an edit makes the note exempt again until it is uploaded.
+
+A note written here and then deleted here stays allowed until Sync has pushed the deletion, so the deletion reaches the other devices. A blocked copy is never released this way, because Sync never pushes its deletion.
+
+## Removing blocked notes
+
+Deleting a blocked path locally is safe: Sync's filter rejects the path, so the deletion is never pushed, and the note stays blocked because another device's manifest still lists it.
+
+- **The button** removes every blocked note present on the device, including edits made here that never reached the server.
+- **Unprotected**, blocked notes present on the device are removed automatically: at start, when the setting is switched off, and whenever the blocked set changes, one pass at a time. A note is removed only when its content is on the server: its SHA-256 (the hash Sync uses) equals `serverFiles[path].hash` or `localFiles[path].synchash`, the content last exchanged with the server. Notes that are pending or held are skipped, and every check is repeated after hashing, since the file may have changed meanwhile. A copy with edits the server never got stays and is listed for the button.
+
 ## Hooks
 
 sync-privacy replaces four properties on the Sync plugin instance and restores them on unload:
@@ -42,12 +53,12 @@ sync-privacy replaces four properties on the Sync plugin instance and restores t
 ## Settings
 
 - **Tracked tags**: synced, in the plugin's `data.json`.
-- **Local storage** (per vault and device): the block list, device id, the user's pause choice and the last readable manifests.
+- **Local storage** (per vault and device): the block list, whether local edits are protected, the device id, the user's pause choice and the last readable manifests.
 
-Both settings apply on a button, not per keystroke: an intermediate value while typing would unblock notes.
+Tracked tags and the block list apply on a button, not per keystroke: an intermediate value while typing would unblock notes.
 
 ## Testing
 
-- `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
+- `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. Like the real client, it records `synchash` on upload and download and keeps its local file records across restarts. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
 - `test/requirements.test.ts` covers FR-1 to FR-17 with several fake devices sharing one fake server.
 - `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault.
