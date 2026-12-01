@@ -13,7 +13,7 @@ The safety requirements (FR-13, FR-14) are the point of the project: a mistake t
 - **One manifest per writer device** (`sync-privacy/<device id>.md`), not one shared file. With a shared file, a writer that has not yet received a newly tagged note would rewrite the manifest without it, and a blocking device would download the note. With per-device files, a note is blocked when *any* manifest lists it, so a stale writer can only keep a note blocked longer, never unblock it early. FR-1, FR-3 and FR-8 change accordingly.
 - **A writer only drops an entry on evidence**: the note was deleted or renamed, or its metadata was parsed and lacks the tag. A note whose metadata isn't parsed yet keeps its previous entry. This covers startup while the metadata cache is still catching up.
 - **Manifest format**: a fenced `sync-privacy` code block, so Obsidian doesn't index the tags or paths in it. A version line, then `#tag` header lines, each followed by base64url (UTF-8) note paths, sorted. No timestamps, so rewriting an unchanged manifest is a no-op.
-- **Blocked set** on a device = paths listed under a block-listed tag in any *other* device's manifest, minus paths this device's own manifest lists under a block-listed tag (notes the device itself carries with the tag sync normally; otherwise a note tagged on a blocking device could never be uploaded).
+- **Blocked set** on a device = paths listed under a block-listed tag in any *other* device's manifest, minus notes this device wrote itself: listed in its own manifest under a block-listed tag *and* either not on the server yet or last uploaded by this device (`serverFiles[path].device`). Otherwise a note tagged on a blocking device could never be uploaded. Having a tagged copy isn't enough: the real-Sync test showed that a copy downloaded while the plugin was disabled would then stay unblocked after re-enabling. Exempting by uploader assumes devices have distinct Sync device names.
 - **Hooks** on the Sync instance (all instance properties, restored on unload):
   - `filter._allowSyncFile`: false for blocked and held paths, else the original.
   - `_sync`: before each step, move pending manifest downloads to the front of `newServerFiles` (FR-8); after each step, reload changed manifests and release holds.
@@ -33,7 +33,9 @@ The safety requirements (FR-13, FR-14) are the point of the project: a mistake t
 5. [x] `src/engine.ts`: manifest upkeep, blocking hooks, manifest priority, fail-closed pause, status (FR-1 to FR-17). One commit: the parts only work together. The fake Sync now keeps a local edit when the server version is unchanged, as the real one does ("Rejected server change"); without that it overwrote held notes.
    - Holds are released without `changeFilter`: they only ever held local changes back, so there is nothing to re-download.
    - On rename, a note's tags carry over when the metadata cache hasn't moved its entry yet.
-6. `src/main.ts` and settings tab.
-7. `npm run measure` for NFR-1 to NFR-4.
-8. Real-Sync test: two throwaway vaults, a throwaway remote vault, driven through the Obsidian CLI.
+6. [x] `src/main.ts` and settings tab. Tracked tags and block list apply on a button, not per keystroke: an intermediate value would unblock notes.
+7. [x] `npm run measure` for NFR-1 to NFR-4.
+8. [ ] Real-Sync test: two throwaway vaults, a throwaway remote vault, driven through the Obsidian CLI.
+   - The engine waits for Sync's `dataLoaded`: Sync loads its saved state at layout ready and would overwrite the resumed pause.
+   - Exempt own notes by uploader, not by having a tagged copy (see design decisions). Fake test first.
 9. README and design doc; remove this plan.
