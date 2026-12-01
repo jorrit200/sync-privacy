@@ -26,14 +26,14 @@ The safety requirements (FR-13, FR-14) are the point of the project: a mistake t
 
 ## Steps
 
-1. Update requirements FR-1, FR-3, FR-8 and FR-3's test for per-device manifests.
-2. Fake: ignore fenced code blocks when parsing tags; add `vault.adapter` and `createFolder`.
-3. `src/tags.ts`: tag normalisation and matching.
-4. `src/manifest.ts`: encode, decode, serialise, parse.
-5. `src/engine.ts`: manifest upkeep (FR-1, 2, 5, 9 holds).
-6. `src/engine.ts`: blocking hooks, manifest priority, fail-closed pause (FR-6 to FR-8, FR-10 to FR-16).
-7. `src/engine.ts`: status (FR-17).
-8. `src/main.ts` and settings tab.
-9. `npm run measure` for NFR-1 to NFR-4.
-10. Real-Sync test: two throwaway vaults, a throwaway remote vault, driven through the Obsidian CLI.
-11. README and design doc; remove this plan.
+1. [x] Update requirements FR-1, FR-3, FR-8 and FR-3's test for per-device manifests.
+2. [x] Fake: ignore fenced code blocks when parsing tags; add `vault.adapter` and `createFolder`.
+3. [x] `src/tags.ts`: tag normalisation and matching.
+4. [x] `src/manifest.ts`: encode, decode, serialise, parse.
+5. [x] `src/engine.ts`: manifest upkeep, blocking hooks, manifest priority, fail-closed pause, status (FR-1 to FR-17). One commit: the parts only work together. The fake Sync now keeps a local edit when the server version is unchanged, as the real one does ("Rejected server change"); without that it overwrote held notes.
+   - Holds are released without `changeFilter`: they only ever held local changes back, so there is nothing to re-download.
+   - On rename, a note's tags carry over when the metadata cache hasn't moved its entry yet.
+6. `src/main.ts` and settings tab.
+7. `npm run measure` for NFR-1 to NFR-4.
+8. Real-Sync test: two throwaway vaults, a throwaway remote vault, driven through the Obsidian CLI.
+9. README and design doc; remove this plan.
