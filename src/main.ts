@@ -112,6 +112,21 @@ class SyncPrivacySettingTab extends PluginSettingTab {
           }),
       );
 
+    new Setting(containerEl)
+      .setName("Protect locally edited files")
+      .setDesc(
+        "Notes written or edited on this device stay here even when they carry a blocked tag. " +
+          "Switching off will remove files locally, even if they were edited locally: once the server has their latest version. " +
+          "Only this device: never synced.",
+      )
+      .addToggle((t) =>
+        t.setValue(s.protectLocal).onChange(async (v) => {
+          await engine.setProtectLocal(v);
+          new Notice(v ? "sync-privacy: notes edited here stay here." : "sync-privacy: blocked notes are removed from this device once they're on the server.");
+          this.display();
+        }),
+      );
+
     containerEl.createEl("h3", { text: "Status" });
     const when = s.manifestUpdated ? new Date(s.manifestUpdated).toLocaleString() : "never";
     containerEl.createEl("p", {
