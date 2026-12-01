@@ -70,6 +70,7 @@ export function parseMetadata(content: string): CachedMetadata {
       cache.frontmatter = { tags: tags.filter(Boolean) };
     }
   }
+  body = body.replace(/^```[\s\S]*?^```/gm, "");
   const inline = [...body.matchAll(/(?:^|\s)(#[\p{L}\p{N}_/-]+)/gu)].map((m) => ({ tag: m[1]! }));
   if (inline.length) cache.tags = inline;
   return cache;
@@ -90,6 +91,30 @@ class FakeVault extends Events {
     if (!f) this.objects.set(path, (f = new TFile(path)));
     return f;
   }
+
+  adapter = {
+    read: async (path: string): Promise<string> => {
+      const c = this.files.get(path);
+      if (c === undefined) throw new Error("ENOENT " + path);
+      return c;
+    },
+    write: async (path: string, data: string): Promise<void> => this.write(path, data),
+    exists: async (path: string): Promise<boolean> =>
+      this.files.has(path) || [...this.files.keys()].some((p) => p.startsWith(path + "/")),
+    list: async (dir: string): Promise<{ files: string[]; folders: string[] }> => {
+      const files: string[] = [];
+      const folders = new Set<string>();
+      for (const p of this.files.keys()) {
+        if (!p.startsWith(dir + "/")) continue;
+        const rest = p.slice(dir.length + 1);
+        if (rest.includes("/")) folders.add(dir + "/" + rest.split("/")[0]);
+        else files.push(p);
+      }
+      return { files, folders: [...folders] };
+    },
+  };
+
+  async createFolder(_path: string): Promise<void> {}
 
   getMarkdownFiles(): TFile[] {
     return [...this.files.keys()].filter((p) => p.endsWith(".md")).map((p) => this.obj(p));
