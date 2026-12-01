@@ -243,6 +243,21 @@ describe("blocking", () => {
     assert.deepEqual(work.engine!.status().existingCopies, []);
   });
 
+  test("FR-7 a tagged copy downloaded while disabled is blocked again after re-enabling", async () => {
+    const { world, home, work } = await setup();
+    await home.write("r.md", note([P], "v1"));
+    await world.settle();
+    await work.disable();
+    await world.settle();
+    assert.ok(work.has("r.md"));
+    await work.enable();
+    await world.settle();
+    assert.deepEqual(work.engine!.status().existingCopies, ["r.md"]);
+    await home.write("r.md", note([P], "v2"));
+    await world.settle();
+    assert.equal(work.read("r.md"), note([P], "v1"), "later versions stay off");
+  });
+
   test("FR-12 devices without a block list sync tagged notes normally", async () => {
     const { world, home, work } = await setup();
     const phone = await world.device("phone");
