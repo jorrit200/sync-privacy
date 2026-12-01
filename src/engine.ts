@@ -172,6 +172,8 @@ export class SyncPrivacy {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private internalPause = false;
+  private removing = false;
+  private removeAgain = false;
 
   constructor(host: Host) {
     this.host = host;
@@ -477,7 +479,41 @@ export class SyncPrivacy {
     sync.changeFilter(() => {
       this.blocked = this.computeBlocked();
     });
+    void this.removeUnprotected();
     return sync.newServerFiles.length !== before;
+  }
+
+  /**
+   * Unprotected (FR-18): removes blocked notes present here, but only when their
+   * content is on the server. Blocked paths are filtered out, so Sync keeps the
+   * deletion local.
+   */
+  private async removeUnprotected(): Promise<void> {
+    if (this.protectLocal || !this.active) return;
+    if (this.removing) {
+      this.removeAgain = true;
+      return;
+    }
+    this.removing = true;
+    try {
+      do {
+        this.removeAgain = false;
+        for (const p of [...this.blocked]) {
+          if (this.protectLocal || !this.active) return;
+          if (!this.app.vault.getAbstractFileByPath(p) || this.pending.has(p) || this.held.has(p)) continue;
+          const hash = await this.host.hashFile(p);
+          const f = this.app.vault.getAbstractFileByPath(p);
+          // Re-check after the await: a change since then makes the file pending.
+          if (!hash || !f || !this.blocked.has(p) || this.pending.has(p) || this.held.has(p)) continue;
+          const server = this.sync!.serverFiles[p];
+          const synced = this.sync!.localFiles[p]?.synchash;
+          if (!((server && !server.deleted && server.hash === hash) || (synced && synced === hash))) continue;
+          await this.app.vault.delete(f, true);
+        }
+      } while (this.removeAgain);
+    } finally {
+      this.removing = false;
+    }
   }
 
   private computeBlocked(): Set<string> {
