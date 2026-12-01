@@ -137,7 +137,8 @@ class SyncPrivacySettingTab extends PluginSettingTab {
       .setName("Blocked notes still on this device")
       .setDesc(
         s.existingCopies.length
-          ? `${s.existingCopies.length}: ${s.existingCopies.join(", ")}. Removing them deletes only the copies on this device.`
+          ? `${s.existingCopies.length}: ${s.existingCopies.join(", ")}. Removing them deletes only the copies on this device, ` +
+            "including edits made here that never reached the server."
           : "None.",
       )
       .addButton((b) =>
