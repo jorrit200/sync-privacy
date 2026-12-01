@@ -16,7 +16,7 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 - **Manifest:** a writer device's list of the notes carrying tracked tags. Each writer device has its own.
 - **Tracked tags:** the tags listed in the manifests. A vault-wide setting, synced like any plugin setting.
 - **Block list:** the tags a device refuses to download. Per device, never synced.
-- **Blocked note:** on a given device, a note that another device's manifest lists under a tag on this device's block list, unless this device's own copy carries that tag itself.
+- **Blocked note:** on a given device, a note that another device's manifest lists under a tag on this device's block list, unless this device wrote it (FR-18).
 - A note **carries** tag `t` when its frontmatter `tags` or its body contains `t` or a nested tag under it (`#t/sub`). Matching is case-insensitive, like Obsidian's.
 
 ## Functional requirements
@@ -36,8 +36,13 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 - **FR-8 Manifests first.** On a blocking device, pending remote manifest updates are downloaded before any other pending download.
 - **FR-9 Manifest before note.** On a writer device, a note that newly carries a tracked tag (by edit, creation or rename) is not uploaded until that device's manifest including it has been uploaded.
 - **FR-10 Unblocking downloads.** When a note stops being blocked on a device (the tag is removed, the tracked tags or the block list change), that device downloads it. It is never deleted remotely as a result.
-- **FR-11 Existing copies stay.** A note that is already on a device when it becomes blocked is left in place. sync-privacy lists such notes in its settings and can remove the local copies. Removing a local copy never deletes the note remotely.
+- **FR-11 Existing copies stay.** While local edits are protected (FR-18), a note that is already on a device when it becomes blocked is left in place. sync-privacy lists such notes in its settings and can remove the local copies. Removing a local copy never deletes the note remotely.
 - **FR-12 Non-blocking devices unaffected.** On a device with an empty block list, Sync downloads, uploads and deletes exactly as it would without sync-privacy, apart from FR-9's upload order.
+- **FR-18 Protect locally edited files.** A per-device setting, on by default, stored like the block list (FR-6).
+  - **On:** a note written here is not blocked on this device: one whose latest version is not on the server yet, or was uploaded from this device. It uploads and syncs normally.
+  - **Off:** a note written here is exempt only until the server has this device's latest version of it. After that it is blocked like any other note.
+  - **Off:** a blocked note present on the device is removed locally, without being deleted remotely (FR-14). A local copy whose content the server never received is never removed automatically: it stays, listed as in FR-11.
+  - Switching the setting off applies it right away.
 
 ### Safety
 
@@ -48,7 +53,7 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 
 ### Status
 
-- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, and when this device last read or wrote a manifest.
+- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, whether local edits are protected (FR-18), and when this device last read or wrote a manifest.
 
 ## Non-functional requirements
 
