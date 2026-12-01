@@ -1,0 +1,53 @@
+# Design
+
+How sync-privacy meets [the requirements](REQUIREMENTS.md). The engine lives in `src/engine.ts`. `src/main.ts` only wires it into Obsidian.
+
+## Manifests
+
+Sync decides per file from the path alone, and note contents are end-to-end encrypted on the server. So a device can only skip a note if it already knows, before the note arrives, that the note carries a blocked tag. Manifests carry that knowledge.
+
+- **One manifest per writer device**: `sync-privacy/<device id>.md`. The device id is random and kept in local storage. A writer only ever writes its own manifest. A shared file would let a writer that hasn't yet received a newly tagged note rewrite the list without it, and a blocking device would then download the note. With per-device files, a note is blocked when *any* manifest lists it. A stale writer can only keep a note blocked longer, never unblock it early.
+- **Entries are dropped only on evidence**: the note was deleted or renamed away, or its metadata was read and lacks the tag. A note whose metadata isn't available yet keeps its entry. On rename, the tags carry over when the metadata cache hasn't moved the entry yet.
+- **Format**: a note with one fenced `sync-privacy` code block, so Obsidian indexes neither the tags nor the paths in it. The block holds a version line (`v1` plus the encoded device name), then for each tracked tag a `#tag` line followed by the note paths as base64url of their UTF-8 bytes, sorted. Encoding keeps paths from being read at a glance. It isn't encryption. The file contains no timestamps, so rewriting an unchanged manifest changes nothing.
+- **A blocking device keeps the last readable contents** of each other device's manifest in local storage. A corrupt manifest never shrinks the blocked set. A manifest deleted both locally and on the server (a retired device) does.
+
+## Blocked set
+
+On a device with a block list, the blocked set is every path listed under a block-listed tag (or a tag nested under one) in another device's manifest, **minus notes this device wrote itself**. A note counts as written here when this device's own manifest lists it under a block-listed tag, and it is either not on the server yet or Sync's server record says this device uploaded the latest version (`serverFiles[path].device`). Without the exemption, a note tagged on a blocking device could never be uploaded. Merely having a tagged copy isn't enough: a copy downloaded while the plugin was disabled would otherwise stay unblocked. This relies on devices having distinct Sync device names.
+
+## Hooks
+
+sync-privacy replaces four properties on the Sync plugin instance and restores them on unload:
+
+| Hook | Does |
+|---|---|
+| `filter._allowSyncFile` | Returns false for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. |
+| `_sync` (one Sync step) | Before: moves queued manifest downloads to the front, drops cached filter results for held and pending paths, releases holds. After: re-reads manifests whose server record changed, recomputes the blocked set, re-filters if it changed. |
+| `saveData` | While blocking is active, the saved `pause` is always true. |
+| `setPause` | Records the user's own pause choice in local storage. |
+
+**All changes to the blocked set go through Sync's own `changeFilter`.** It queues newly allowed files for download at the front of the queue. Otherwise Sync's next step would find a remote file that is missing locally and now allowed, treat it as a local deletion and delete it on the server. Holds and pending paths only ever keep local changes back, so releasing them needs no re-queueing.
+
+## Order of manifest and note
+
+- **Receiving device**: queued manifest downloads are moved to the front before every step, and the blocked set is recomputed right after each step. A manifest that arrives together with the notes it lists is therefore always applied first.
+- **Writer device**: a note that newly carries a tracked tag is held (filtered out) until Sync has uploaded the device's manifest listing it. "Uploaded" means Sync's server record of the manifest changed since it was written and matches the local hash. Any modified markdown file is also pending (filtered out) until its metadata has been evaluated, at most 2 s. That way a note created with a tag can't be uploaded before it is listed.
+
+## Fail closed
+
+- **Startup**: while blocking is active, Sync's saved state always says paused. On startup Sync (a core plugin) therefore stays paused until sync-privacy has loaded, waited for Sync to load its saved state (`dataLoaded`), installed its hooks and read the manifests. Only then does it resume Sync, unless the user had paused it. If the plugin is missing or crashed, Sync simply stays paused.
+- **Unexpected internals**: if any hooked internal is missing or has the wrong type, no hooks are installed and a blocking device keeps Sync paused. The notice names what is missing.
+- **Unload**: when a plugin is disabled or uninstalled, Obsidian removes it from `enabledPlugins` before unloading it, but not on reload or quit. On a disable, sync-privacy re-allows everything through `changeFilter`, so Sync downloads the blocked notes, and saves the real pause state. On any other unload it pauses Sync in memory before removing its hooks.
+
+## Settings
+
+- **Tracked tags**: synced, in the plugin's `data.json`.
+- **Local storage** (per vault and device): the block list, device id, the user's pause choice and the last readable manifests.
+
+Both settings apply on a button, not per keystroke: an intermediate value while typing would unblock notes.
+
+## Testing
+
+- `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
+- `test/requirements.test.ts` covers FR-1 to FR-17 with several fake devices sharing one fake server.
+- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault.
