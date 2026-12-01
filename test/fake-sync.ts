@@ -133,6 +133,8 @@ export interface SyncData {
   pause: boolean;
   remote: Record<string, ServerFile>;
   pending: ServerFile[];
+  /** Like the real client, local file records (with synchash) survive a restart. */
+  local: Record<string, LocalFile>;
   ignoreFolders: string[];
 }
 
@@ -169,6 +171,7 @@ export class FakeSync {
     if (data) {
       this.pause = data.pause;
       this.serverFiles = structuredClone(data.remote);
+      this.localFiles = structuredClone(data.local);
       this.newServerFiles = structuredClone(data.pending);
       this.filter.ignoreFolders = [...data.ignoreFolders];
       this.persisted = structuredClone(data);
@@ -222,6 +225,7 @@ export class FakeSync {
       pause: this.pause,
       remote: this.serverFiles,
       pending: this.newServerFiles,
+      local: this.localFiles,
       ignoreFolders: this.filter.ignoreFolders,
     });
   }
