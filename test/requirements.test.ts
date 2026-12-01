@@ -335,6 +335,23 @@ describe("safety", () => {
     assert.ok(work.notices.some((n) => n.includes("_allowSyncFile")), work.notices.join("\n"));
     assert.ok(!deletedOnServer(world, "s.md"));
   });
+
+  test("FR-13 the plugin waits for Sync to load its saved state before resuming it", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    await work.quit();
+    await work.boot("missing");
+    work.sync.dataLoaded = false;
+    const started = work.enable();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(work.sync.pause, "still paused while Sync loads");
+    work.sync.dataLoaded = true;
+    await started;
+    await world.settle();
+    assert.ok(!work.sync.pause);
+    assert.ok(!work.has("s.md"));
+  });
 });
 
 describe("status", () => {

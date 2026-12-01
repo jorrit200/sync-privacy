@@ -156,6 +156,8 @@ export class FakeSync {
   persisted: SyncData | null = null;
   ready = true;
   syncing = false;
+  /** Set once the saved state is loaded, at layout ready in the real app. */
+  dataLoaded = true;
 
   constructor(deviceName: string, server: FakeServer, disk: SyncDisk, configDir = ".obsidian", data?: SyncData) {
     this.deviceName = deviceName;
