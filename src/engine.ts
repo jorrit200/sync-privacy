@@ -53,6 +53,8 @@ interface ServerFileLike {
 }
 interface SyncLike {
   deviceName?: string;
+  /** Set by Sync once it has loaded its saved state. */
+  dataLoaded?: boolean;
   pause: boolean;
   dirty?: boolean;
   filter: {
@@ -194,6 +196,14 @@ export class SyncPrivacy {
       return;
     }
     this.sync = sync as SyncLike;
+    // Sync loads its saved state once the layout is ready, overwriting pause and its file lists.
+    if (!(await this.syncDataLoaded())) {
+      this.problems = ["Sync never finished loading its data"];
+      this.host.notify("sync-privacy: Obsidian Sync didn't finish loading; tag blocking is not active.");
+      if (this.blockList.length) this.sync.setPause(true);
+      this.sync = null;
+      return;
+    }
     this.installHooks();
     this.registerEvents();
 
@@ -210,6 +220,16 @@ export class SyncPrivacy {
     if (this.active) await this.persistPause();
     this.setPauseInternal(this.userPaused);
     void this.sync.requestSync();
+  }
+
+  private async syncDataLoaded(timeoutMs = 60_000): Promise<boolean> {
+    const s = this.sync as unknown as { dataLoaded?: unknown };
+    const start = Date.now();
+    while (s.dataLoaded === false || (s.dataLoaded === undefined && "dataLoaded" in s)) {
+      if (Date.now() - start > timeoutMs) return false;
+      await new Promise((r) => setTimeout(r, 50));
+    }
+    return true;
   }
 
   /** User disabled or uninstalled the plugin: let Sync catch up on everything, then run plainly. */
