@@ -286,6 +286,92 @@ describe("blocking", () => {
     await world.settle();
     assert.ok(!phone.has("w.md"));
   });
+
+  test("FR-18 local edits are protected by default", async () => {
+    const { world, home, work } = await setup();
+    assert.equal(work.engine!.status().protectLocal, true);
+    await work.write("w.md", note([P], "from work"));
+    await world.settle();
+    assert.equal(home.read("w.md"), note([P], "from work"));
+    assert.equal(work.read("w.md"), note([P], "from work"), "stays on work");
+  });
+
+  test("FR-18 unprotected: a note written here uploads, then is removed locally only", async () => {
+    const { world, home, work } = await setup();
+    await work.engine!.setProtectLocal(false);
+    await work.write("w.md", note([P], "from work"));
+    await world.settle();
+    assert.equal(home.read("w.md"), note([P], "from work"), "uploaded first");
+    assert.ok(!work.has("w.md"), "removed on work");
+    assert.ok(!deletedOnServer(world, "w.md"));
+    assert.equal(world.server.current("w.md"), note([P], "from work"));
+    await home.write("w.md", note([P], "edited at home"));
+    await world.settle();
+    assert.ok(!work.has("w.md"), "later versions stay off");
+  });
+
+  test("FR-18 unprotected: an edited note written here uploads its edit before removal", async () => {
+    const { world, home, work } = await setup();
+    await work.write("w.md", note([P], "v1"));
+    await world.settle();
+    await work.write("w.md", note([P], "v2"));
+    await work.engine!.setProtectLocal(false);
+    await world.settle();
+    assert.equal(home.read("w.md"), note([P], "v2"));
+    assert.equal(world.server.current("w.md"), note([P], "v2"));
+    assert.ok(!work.has("w.md"));
+  });
+
+  test("FR-18 switching protection off removes existing copies right away, locally only", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([], "plain"));
+    await world.settle();
+    await home.write("e.md", note([P], "private"));
+    await world.settle();
+    assert.deepEqual(work.engine!.status().existingCopies, ["e.md"]);
+    await work.engine!.setProtectLocal(false);
+    await world.settle();
+    assert.ok(!work.has("e.md"));
+    assert.equal(home.read("e.md"), note([P], "private"));
+    assert.ok(!deletedOnServer(world, "e.md"));
+    assert.deepEqual(work.engine!.status().existingCopies, []);
+  });
+
+  test("FR-18 unprotected: a copy with edits the server never got stays", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([], "plain"));
+    await world.settle();
+    await home.write("e.md", note([P], "private"));
+    await world.settle();
+    await work.write("e.md", note([], "plain, edited at work"));
+    await world.settle();
+    await work.engine!.setProtectLocal(false);
+    await world.settle();
+    assert.equal(work.read("e.md"), note([], "plain, edited at work"));
+    assert.deepEqual(work.engine!.status().existingCopies, ["e.md"]);
+    assert.equal(home.read("e.md"), note([P], "private"));
+  });
+
+  test("FR-18 unprotected: removing the tag elsewhere downloads the note again", async () => {
+    const { world, home, work } = await setup();
+    await work.engine!.setProtectLocal(false);
+    await work.write("w.md", note([P], "from work"));
+    await world.settle();
+    assert.ok(!work.has("w.md"));
+    await home.write("w.md", note([], "not private anymore"));
+    await world.settle();
+    assert.equal(work.read("w.md"), note([], "not private anymore"));
+    assert.ok(!deletedOnServer(world, "w.md"));
+  });
+
+  test("FR-18 the setting is per device and survives a restart", async () => {
+    const { world, home, work } = await setup();
+    await work.engine!.setProtectLocal(false);
+    await work.restart();
+    await world.settle();
+    assert.equal(work.engine!.status().protectLocal, false);
+    assert.equal(home.engine!.status().protectLocal, true);
+  });
 });
 
 describe("safety", () => {
