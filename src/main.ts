@@ -52,14 +52,25 @@ class SyncPrivacySettingTab extends PluginSettingTab {
       containerEl.createEl("p", { text: msg, cls: "mod-warning" });
     }
 
+    // Applied explicitly, like the block list: dropping a tag while typing would unblock notes elsewhere.
+    let tracked = s.trackedTags.join(", ");
     new Setting(containerEl)
       .setName("Tracked tags")
       .setDesc("Notes with these tags (or tags nested under them) are listed in this device's manifest. Synced to all devices.")
       .addText((t) =>
         t
           .setPlaceholder("personal, health")
-          .setValue(s.trackedTags.join(", "))
-          .onChange(async (v) => engine.setTrackedTags(splitTags(v))),
+          .setValue(tracked)
+          .onChange((v) => {
+            tracked = v;
+          }),
+      )
+      .addButton((b) =>
+        b.setButtonText("Apply").onClick(async () => {
+          await engine.setTrackedTags(splitTags(tracked));
+          new Notice(`sync-privacy: tracking ${engine.status().trackedTags.join(", ") || "nothing"}.`);
+          this.display();
+        }),
       );
 
     // Applied explicitly: applying while typing would briefly unblock notes and download them.
