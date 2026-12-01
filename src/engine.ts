@@ -47,6 +47,8 @@ export interface AppLike {
 /** The Sync internals sync-privacy hooks. Checked at runtime by `checkSync`. */
 interface ServerFileLike {
   path: string;
+  /** Sync device name of the device that pushed this version. */
+  device?: string;
   hash: string;
   folder: boolean;
   deleted: boolean;
@@ -120,6 +122,7 @@ export function checkSync(sync: unknown): string[] {
   return problems;
 }
 
+const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 const isMarkdown = (path: string) => path.toLowerCase().endsWith(".md");
 const isManifest = (path: string) => path.startsWith(MANIFEST_DIR + "/");
 
@@ -445,8 +448,9 @@ export class SyncPrivacy {
       }
     }
     const released = this.releaseHolds();
-    if (changed) changed = this.refilter();
-    return changed || released;
+    // Uploads and downloads change which own notes are exempt, so check every step.
+    const requeued = changed || !sameSet(this.blocked, this.computeBlocked()) ? this.refilter() : false;
+    return requeued || released;
   }
 
   /** Recomputes the blocked set through changeFilter. Returns true when files were re-queued. */
@@ -468,7 +472,16 @@ export class SyncPrivacy {
       if (mpath === this.manifestPath) continue;
       for (const [tag, paths] of entries) if (matches(tag)) for (const p of paths) out.add(p);
     }
-    for (const [p, tags] of this.own) if ([...tags].some(matches)) out.delete(p);
+    // Notes written here sync normally: tagged in this device's own copy, and not
+    // on the server yet or last uploaded from here. A tagged copy downloaded from
+    // elsewhere (e.g. while the plugin was disabled) stays blocked.
+    const server = this.sync?.serverFiles ?? {};
+    const me = this.sync?.deviceName;
+    for (const [p, tags] of this.own) {
+      if (!out.has(p) || ![...tags].some(matches)) continue;
+      const f = server[p];
+      if (!f || f.deleted || (me && f.device === me)) out.delete(p);
+    }
     for (const p of this.releasing) out.delete(p);
     for (const p of out) if (isManifest(p)) out.delete(p);
     return out;
