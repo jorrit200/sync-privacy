@@ -1,0 +1,63 @@
+# Requirements
+
+sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidian Sync](https://obsidian.md/sync). Its first feature is **tag-based blocking**: a device can refuse to download notes that carry certain tags, while the other devices sync those notes as usual.
+
+## External constraints
+
+- Obsidian Sync is a core plugin with no public API. Its file filter, download queue and pause state are internals of the Obsidian app, and sync-privacy must hook into them as they are. They can change with any Obsidian release.
+- Sync's filter decides per file from the **path alone**. Note contents are end-to-end encrypted on the server, so a device cannot see a note's tags before downloading it. Which notes carry which tags must therefore reach the device separately, ahead of the notes.
+- When Sync sees a remote file that is missing locally and allowed by its filter, it treats it as deleted locally and deletes it on the server. A device that skipped a note and later allows it without telling Sync properly destroys that note on every device.
+- Obsidian loads core plugins (Sync) before community plugins (sync-privacy).
+
+## Terms
+
+- **Writer device:** any device with sync-privacy installed. It keeps the manifest up to date.
+- **Blocking device:** a device whose local block list is not empty.
+- **Tracked tags:** the tags listed in the manifest. A vault-wide setting, synced like any plugin setting.
+- **Block list:** the tags a device refuses to download. Per device, never synced.
+- **Blocked note:** on a given device, a note whose manifest entry carries a tag on that device's block list.
+- A note **carries** tag `t` when its frontmatter `tags` or its body contains `t` or a nested tag under it (`#t/sub`). Matching is case-insensitive, like Obsidian's.
+
+## Functional requirements
+
+### Manifest
+
+- **FR-1 Manifest.** sync-privacy keeps one manifest file in the vault. For each tracked tag it lists the notes that carry it. The file is synced by Sync like any other note.
+- **FR-2 Kept current.** When a note gains or loses a tracked tag, is renamed or moved, or is deleted, the manifest on that writer device reflects it (NFR-1). Changing the tracked tags rebuilds the manifest.
+- **FR-3 Deterministic.** Two writer devices with the same vault contents and tracked tags produce byte-identical manifests, so concurrent writes from several devices merge without conflict.
+- **FR-4 Not plainly readable.** Note paths in the manifest are not readable by a person glancing at the file. This is a courtesy against accidental reading, not encryption: no key is involved and no secrecy is claimed.
+- **FR-5 Rebuild from scratch.** A missing, corrupt or older-format manifest is rebuilt from the vault, never treated as "nothing is tracked" by a writer device.
+
+### Blocking
+
+- **FR-6 Local block list.** Each device has its own block list, edited in the plugin's settings. It is stored outside the synced plugin settings, so changing it on one device never changes it on another.
+- **FR-7 No download.** A blocking device does not download a blocked note: not when it is new, not when it changes remotely, not on a first sync of the vault.
+- **FR-8 Manifest first.** On a blocking device, a pending remote manifest update is downloaded before any other pending download.
+- **FR-9 Manifest before note.** On a writer device, a note that newly carries a tracked tag (by edit, creation or rename) is not uploaded until a manifest that includes it has been uploaded.
+- **FR-10 Unblocking downloads.** When a note stops being blocked on a device (the tag is removed, the tracked tags or the block list change), that device downloads it. It is never deleted remotely as a result.
+- **FR-11 Existing copies stay.** A note that is already on a device when it becomes blocked is left in place. sync-privacy lists such notes in its settings and can remove the local copies. Removing a local copy never deletes the note remotely.
+- **FR-12 Non-blocking devices unaffected.** On a device with an empty block list, Sync downloads, uploads and deletes exactly as it would without sync-privacy, apart from FR-9's upload order.
+
+### Safety
+
+- **FR-13 Fail closed.** On a blocking device, Sync never runs without sync-privacy's filter in place: not before sync-privacy has loaded at startup, not after a crash, not after the plugin is disabled or uninstalled. In those cases Sync stays paused, and the user is told why when sync-privacy is present.
+- **FR-14 No remote deletion.** sync-privacy never causes Sync to delete a blocked note on the server, under any sequence of block list, tracked tag, manifest or plugin state changes.
+- **FR-15 Clean disable.** Disabling sync-privacy on a blocking device, or emptying its block list, lets Sync download the previously blocked notes (FR-10), after which Sync runs without sync-privacy.
+- **FR-16 Compatibility check.** At load, sync-privacy checks that the Sync internals it hooks have the shape it expects. If they don't, it installs no hooks, keeps Sync paused on a blocking device, and shows a notice naming what is missing.
+
+### Status
+
+- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, and when the manifest was last updated.
+
+## Non-functional requirements
+
+| ID | Requirement | Importance | Target | Expected (first draft) | Measured by |
+|---|---|---|---|---|---|
+| NFR-1 | Manifest update latency after a tag change, writer device | must | ≤ 2 s | ~1 s (metadata cache settle plus debounce) | `npm run measure` (manifest) |
+| NFR-2 | Filter overhead per path checked by Sync | must | ≤ 20 µs median | < 5 µs (set lookup) | `npm run measure` (filter) |
+| NFR-3 | Full manifest rebuild, 10 000 notes | should | ≤ 500 ms | ~200 ms | `npm run measure` (rebuild) |
+| NFR-4 | Manifest size, 10 000 notes of which 1 000 tracked | should | ≤ 100 KB | ~50 KB | `npm run measure` (size) |
+| NFR-5 | Time from Obsidian start until Sync resumes on a blocking device | should | ≤ 2 s after layout ready | ~1 s | manual, Sync log timestamps |
+| NFR-6 | Platforms | desktop: must; mobile: should | desktop and mobile | desktop verified | manual |
+| NFR-7 | Runtime dependencies | should | none | none | `package.json` |
+| NFR-8 | Supported versions | must | current Obsidian with Sync | tested: Obsidian 1.15.1 | real-Sync tests (`npm run test:sync`) |
