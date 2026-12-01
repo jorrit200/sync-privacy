@@ -1,0 +1,169 @@
+// End-to-end test against real Obsidian Sync.
+//
+// Needs two open vaults on this machine, connected to the same (throwaway!)
+// remote vault, with community plugins enabled:
+//   SP_HOME_VAULT  a writer device (default sp-test-home)
+//   SP_WORK_VAULT  a blocking device (default sp-test-work)
+// The current build is installed into both and the plugin reloaded.
+//
+// Usage: npm run build && npm run test:sync
+
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { copyFile } from "node:fs/promises";
+import { before, test } from "node:test";
+import { promisify } from "node:util";
+
+const run = promisify(execFile);
+const HOME = process.env.SP_HOME_VAULT ?? "sp-test-home";
+const WORK = process.env.SP_WORK_VAULT ?? "sp-test-work";
+const TIMEOUT = 90_000;
+const id = Date.now().toString(36);
+const P = "personal";
+
+/** Runs JS in a vault. `body` is the inside of an async function; its return value is JSON-encoded. */
+async function evalIn<T = unknown>(vault: string, body: string): Promise<T> {
+  const code = `(async()=>{const sp=app.plugins.plugins["sync-privacy"];const e=sp?.engine;const s=app.internalPlugins.getPluginById("sync").instance;${body}})().then(r=>JSON.stringify(r===undefined?null:r))`;
+  const { stdout } = await run("obsidian", [`vault=${vault}`, "eval", `code=${code}`], { maxBuffer: 1 << 24 });
+  const line = stdout.split("\n").find((l) => l.startsWith("=> ") || l.startsWith("Error:"));
+  if (!line) throw new Error(`no result from ${vault}: ${stdout}`);
+  if (line.startsWith("Error:")) throw new Error(`${vault}: ${line}`);
+  return JSON.parse(line.slice(3)) as T;
+}
+
+async function until<T>(what: string, fn: () => Promise<T>, ok: (v: T) => boolean, timeout = TIMEOUT): Promise<T> {
+  const start = Date.now();
+  let last: T;
+  for (;;) {
+    last = await fn();
+    if (ok(last)) return last;
+    if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}; last: ${JSON.stringify(last)}`);
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+}
+
+const vaultPath = (v: string) => evalIn<string>(v, "return app.vault.adapter.getBasePath()");
+const write = (v: string, path: string, text: string) =>
+  evalIn(v, `const p=${JSON.stringify(path)};const dir=p.split("/").slice(0,-1).join("/");if(dir&&!(await app.vault.adapter.exists(dir)))await app.vault.createFolder(dir);const f=app.vault.getAbstractFileByPath(p);if(f)await app.vault.modify(f,${JSON.stringify(text)});else await app.vault.create(${JSON.stringify(path)},${JSON.stringify(text)});s.requestSync();`);
+const read = (v: string, path: string) =>
+  evalIn<string | null>(v, `try{return await app.vault.adapter.read(${JSON.stringify(path)})}catch{return null}`);
+const serverHas = (v: string, path: string) =>
+  evalIn<boolean>(v, `const f=s.serverFiles[${JSON.stringify(path)}];return !!f&&!f.deleted`);
+const status = (v: string) => evalIn<{ blockedCount: number; existingCopies: string[]; hooked: boolean; blockList: string[] }>(v, "return e.status()");
+const idle = (v: string) =>
+  until(
+    `${v} synced`,
+    () => evalIn<string>(v, "if(!s.syncing)s.requestSync();await new Promise(r=>setTimeout(r,1500));return s.getStatus()+':'+s.newServerFiles.length"),
+    (x) => x === "synced:0",
+  );
+const note = (tags: string[], body: string) => (tags.length ? `---\ntags:\n${tags.map((t) => `  - ${t}`).join("\n")}\n---\n` : "") + body + "\n";
+const path = (name: string) => `sp-e2e/${id}/${name}.md`;
+
+before(async () => {
+  for (const v of [HOME, WORK]) {
+    const dir = `${await vaultPath(v)}/.obsidian/plugins/sync-privacy`;
+    await copyFile("dist/main.js", `${dir}/main.js`);
+    await copyFile("dist/manifest.json", `${dir}/manifest.json`);
+    await run("obsidian", [`vault=${v}`, "plugin:reload", "id=sync-privacy"]);
+  }
+  await until("plugins hooked", async () => [await status(HOME), await status(WORK)], (s) => s.every((x) => x.hooked));
+  await evalIn(HOME, `await e.setTrackedTags([${JSON.stringify(P)}]);await e.setBlockList([])`);
+  await evalIn(WORK, `await e.setTrackedTags([${JSON.stringify(P)}]);await e.setBlockList([${JSON.stringify(P)}])`);
+  await idle(HOME);
+  await idle(WORK);
+});
+
+test("a new tagged note reaches the server but not the blocking device", async () => {
+  const p = path("tagged-new");
+  await write(HOME, p, note([P], "private"));
+  await idle(HOME);
+  await until("work sees it remotely", () => serverHas(WORK, p), Boolean);
+  await idle(WORK);
+  assert.equal(await read(WORK, p), null);
+  assert.ok((await status(WORK)).blockedCount >= 1);
+});
+
+test("an untagged note syncs; tagging it later leaves the old copy and blocks the new version", async () => {
+  const p = path("tagged-later");
+  await write(HOME, p, note([], "plain"));
+  await until("work gets the plain note", () => read(WORK, p), (c) => c === note([], "plain"));
+  await write(HOME, p, note([P], "private now"));
+  await idle(HOME);
+  await until("work sees the existing copy", () => status(WORK), (s) => s.existingCopies.includes(p));
+  await idle(WORK);
+  assert.equal(await read(WORK, p), note([], "plain"));
+});
+
+test("removing the tag downloads the note", async () => {
+  const p = path("untagged");
+  await write(HOME, p, note([P], "secret"));
+  await idle(HOME);
+  await idle(WORK);
+  await write(HOME, p, note([], "not secret anymore"));
+  await until("work downloads it", () => read(WORK, p), (c) => c === note([], "not secret anymore"));
+});
+
+test("removing existing copies deletes them only locally", async () => {
+  const p = path("copy");
+  await write(HOME, p, note([], "plain"));
+  await until("work gets it", () => read(WORK, p), (c) => c !== null);
+  await write(HOME, p, note([P], "private"));
+  await idle(HOME);
+  await until("blocked on work", () => status(WORK), (s) => s.existingCopies.includes(p));
+  await evalIn(WORK, "return await e.removeExistingCopies()");
+  await idle(WORK);
+  await idle(HOME);
+  assert.equal(await read(WORK, p), null);
+  assert.equal(await read(HOME, p), note([P], "private"));
+  assert.ok(await serverHas(HOME, p));
+});
+
+test("while blocking, Sync's saved state says paused; in memory it runs", async () => {
+  const r = await evalIn<{ mem: boolean; saved: boolean }>(
+    WORK,
+    `s.dirty=true;await s.saveData();const d=await s.db.get("data","data");return {mem:s.pause,saved:d.pause}`,
+  );
+  assert.deepEqual(r, { mem: false, saved: true });
+});
+
+test("a plugin reload keeps blocking and never deletes remotely", async () => {
+  const p = path("reload");
+  await write(HOME, p, note([P], "private"));
+  await idle(HOME);
+  await idle(WORK);
+  await run("obsidian", [`vault=${WORK}`, "plugin:reload", "id=sync-privacy"]);
+  await until("hooked again", () => status(WORK), (s) => s.hooked);
+  await idle(WORK);
+  assert.equal(await read(WORK, p), null);
+  assert.ok(await serverHas(HOME, p));
+  assert.equal(await read(HOME, p), note([P], "private"));
+});
+
+test("disabling the plugin downloads blocked notes; re-enabling blocks again", async () => {
+  const p = path("disable");
+  await write(HOME, p, note([P], "private"));
+  await idle(HOME);
+  await idle(WORK);
+  assert.equal(await read(WORK, p), null);
+  await run("obsidian", [`vault=${WORK}`, "plugin:disable", "id=sync-privacy"]);
+  await until("work downloads it", () => read(WORK, p), (c) => c === note([P], "private"));
+  const d = await evalIn<{ mem: boolean; saved: boolean }>(WORK, `s.dirty=true;await s.saveData();const d=await s.db.get("data","data");return {mem:s.pause,saved:d.pause}`);
+  assert.deepEqual(d, { mem: false, saved: false });
+  await run("obsidian", [`vault=${WORK}`, "plugin:enable", "id=sync-privacy"]);
+  await until("hooked again", () => status(WORK), (s) => s.hooked && s.blockList.includes(P));
+  await until("listed as existing copy", () => status(WORK), (s) => s.existingCopies.includes(p));
+  await evalIn(WORK, "return await e.removeExistingCopies()");
+  await idle(WORK);
+  await idle(WORK);
+  assert.equal(await read(WORK, p), null, "stays removed");
+  assert.ok(await serverHas(HOME, p));
+});
+
+test("a tagged note written on the blocking device uploads and keeps syncing from there", async () => {
+  const p = path("from-work");
+  await write(WORK, p, note([P], "written at work"));
+  await until("home gets it", () => read(HOME, p), (c) => c === note([P], "written at work"));
+  await write(WORK, p, note([P], "edited at work"));
+  await until("home gets the edit", () => read(HOME, p), (c) => c === note([P], "edited at work"));
+  assert.ok(!(await status(WORK)).existingCopies.includes(p));
+});

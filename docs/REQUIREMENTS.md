@@ -13,27 +13,28 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 
 - **Writer device:** any device with sync-privacy installed. It keeps the manifest up to date.
 - **Blocking device:** a device whose local block list is not empty.
-- **Tracked tags:** the tags listed in the manifest. A vault-wide setting, synced like any plugin setting.
+- **Manifest:** a writer device's list of the notes carrying tracked tags. Each writer device has its own.
+- **Tracked tags:** the tags listed in the manifests. A vault-wide setting, synced like any plugin setting.
 - **Block list:** the tags a device refuses to download. Per device, never synced.
-- **Blocked note:** on a given device, a note whose manifest entry carries a tag on that device's block list.
+- **Blocked note:** on a given device, a note that another device's manifest lists under a tag on this device's block list, unless this device's own copy carries that tag itself.
 - A note **carries** tag `t` when its frontmatter `tags` or its body contains `t` or a nested tag under it (`#t/sub`). Matching is case-insensitive, like Obsidian's.
 
 ## Functional requirements
 
 ### Manifest
 
-- **FR-1 Manifest.** sync-privacy keeps one manifest file in the vault. For each tracked tag it lists the notes that carry it. The file is synced by Sync like any other note.
+- **FR-1 Manifest.** Each writer device keeps its own manifest file in the vault. For each tracked tag it lists the notes that carry it on that device. Manifests are synced by Sync like any other note.
 - **FR-2 Kept current.** When a note gains or loses a tracked tag, is renamed or moved, or is deleted, the manifest on that writer device reflects it (NFR-1). Changing the tracked tags rebuilds the manifest.
-- **FR-3 Deterministic.** Two writer devices with the same vault contents and tracked tags produce byte-identical manifests, so concurrent writes from several devices merge without conflict.
+- **FR-3 No lost entries.** A writer device only ever writes its own manifest, so writers never overwrite each other's entries, and a note listed in any manifest stays blocked even when another writer has not yet seen its tag. A writer drops an entry only when the note was deleted or renamed, or its metadata was read and lacks the tag.
 - **FR-4 Not plainly readable.** Note paths in the manifest are not readable by a person glancing at the file. This is a courtesy against accidental reading, not encryption: no key is involved and no secrecy is claimed.
-- **FR-5 Rebuild from scratch.** A missing, corrupt or older-format manifest is rebuilt from the vault, never treated as "nothing is tracked" by a writer device.
+- **FR-5 Rebuild from scratch.** A writer device rebuilds its own manifest from the vault when it is missing, corrupt or in an older format. A blocking device never treats a corrupt manifest as empty: it keeps that manifest's last readable contents.
 
 ### Blocking
 
 - **FR-6 Local block list.** Each device has its own block list, edited in the plugin's settings. It is stored outside the synced plugin settings, so changing it on one device never changes it on another.
 - **FR-7 No download.** A blocking device does not download a blocked note: not when it is new, not when it changes remotely, not on a first sync of the vault.
-- **FR-8 Manifest first.** On a blocking device, a pending remote manifest update is downloaded before any other pending download.
-- **FR-9 Manifest before note.** On a writer device, a note that newly carries a tracked tag (by edit, creation or rename) is not uploaded until a manifest that includes it has been uploaded.
+- **FR-8 Manifests first.** On a blocking device, pending remote manifest updates are downloaded before any other pending download.
+- **FR-9 Manifest before note.** On a writer device, a note that newly carries a tracked tag (by edit, creation or rename) is not uploaded until that device's manifest including it has been uploaded.
 - **FR-10 Unblocking downloads.** When a note stops being blocked on a device (the tag is removed, the tracked tags or the block list change), that device downloads it. It is never deleted remotely as a result.
 - **FR-11 Existing copies stay.** A note that is already on a device when it becomes blocked is left in place. sync-privacy lists such notes in its settings and can remove the local copies. Removing a local copy never deletes the note remotely.
 - **FR-12 Non-blocking devices unaffected.** On a device with an empty block list, Sync downloads, uploads and deletes exactly as it would without sync-privacy, apart from FR-9's upload order.
@@ -47,7 +48,7 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 
 ### Status
 
-- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, and when the manifest was last updated.
+- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, and when this device last read or wrote a manifest.
 
 ## Non-functional requirements
 

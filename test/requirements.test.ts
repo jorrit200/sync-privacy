@@ -96,17 +96,21 @@ describe("manifest", () => {
     assert.ok(work.has("h.md"), "no longer tracked, so no longer blocked");
   });
 
-  test("FR-3 writers produce byte-identical manifests", async () => {
-    const { world, home } = await setup({ work: false });
+  test("FR-3 a writer that hasn't seen the tag yet doesn't unblock the note", async () => {
+    const { world, home, work } = await setup();
     const phone = await world.device("phone");
     await phone.engine!.setTrackedTags([P]);
-    await home.write("a.md", note([P]));
-    await phone.write("b.md", note([P]));
-    await home.write("c.md", note(["other"]));
+    await home.write("a.md", note([], "plain"));
     await world.settle();
-    const m = home.engine!.manifestPath;
-    assert.equal(home.read(m), phone.read(m));
-    assert.equal(home.read(m), world.server.current(m));
+    await phone.quit();
+    await home.write("a.md", note([P], "private"));
+    await world.settle();
+    await phone.boot();
+    await phone.write("other.md", note([P]));
+    await world.settle();
+    assert.notEqual(work.read("a.md"), home.read("a.md"));
+    assert.notEqual(home.engine!.manifestPath, phone.engine!.manifestPath);
+    assert.equal(work.engine!.status().blockedCount, 2);
   });
 
   test("FR-4 the manifest does not show note paths in plain text", async () => {
@@ -239,6 +243,38 @@ describe("blocking", () => {
     assert.deepEqual(work.engine!.status().existingCopies, []);
   });
 
+  test("FR-7 a tagged copy downloaded while disabled is blocked again after re-enabling", async () => {
+    const { world, home, work } = await setup();
+    await home.write("r.md", note([P], "v1"));
+    await world.settle();
+    await work.disable();
+    await world.settle();
+    assert.ok(work.has("r.md"));
+    await work.enable();
+    await world.settle();
+    assert.deepEqual(work.engine!.status().existingCopies, ["r.md"]);
+    await home.write("r.md", note([P], "v2"));
+    await world.settle();
+    assert.equal(work.read("r.md"), note([P], "v1"), "later versions stay off");
+  });
+
+  test("FR-11 a removed tagged copy stays removed", async () => {
+    const { world, home, work } = await setup();
+    await home.write("t.md", note([P], "v1"));
+    await world.settle();
+    await work.disable();
+    await world.settle();
+    await work.enable();
+    await world.settle();
+    assert.deepEqual(work.engine!.status().existingCopies, ["t.md"]);
+    await work.engine!.removeExistingCopies();
+    await world.settle();
+    assert.ok(!work.has("t.md"), "not downloaded again");
+    assert.ok(work.engine!.status().blockedCount >= 1);
+    assert.ok(home.has("t.md"));
+    assert.ok(!deletedOnServer(world, "t.md"));
+  });
+
   test("FR-12 devices without a block list sync tagged notes normally", async () => {
     const { world, home, work } = await setup();
     const phone = await world.device("phone");
@@ -330,6 +366,23 @@ describe("safety", () => {
     assert.ok(work.sync.pause);
     assert.ok(work.notices.some((n) => n.includes("_allowSyncFile")), work.notices.join("\n"));
     assert.ok(!deletedOnServer(world, "s.md"));
+  });
+
+  test("FR-13 the plugin waits for Sync to load its saved state before resuming it", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    await work.quit();
+    await work.boot("missing");
+    work.sync.dataLoaded = false;
+    const started = work.enable();
+    await new Promise((r) => setTimeout(r, 120));
+    assert.ok(work.sync.pause, "still paused while Sync loads");
+    work.sync.dataLoaded = true;
+    await started;
+    await world.settle();
+    assert.ok(!work.sync.pause);
+    assert.ok(!work.has("s.md"));
   });
 });
 
