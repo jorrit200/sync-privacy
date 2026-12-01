@@ -154,6 +154,8 @@ test("disabling the plugin downloads blocked notes; re-enabling blocks again", a
   await until("listed as existing copy", () => status(WORK), (s) => s.existingCopies.includes(p));
   await evalIn(WORK, "return await e.removeExistingCopies()");
   await idle(WORK);
+  await idle(WORK);
+  assert.equal(await read(WORK, p), null, "stays removed");
   assert.ok(await serverHas(HOME, p));
 });
 
