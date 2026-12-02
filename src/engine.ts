@@ -25,6 +25,8 @@ export interface Host {
   /** Writes the whole synced settings file. */
   saveSettings(data: Record<string, unknown>): Promise<void>;
   notify(message: string): void;
+  /** The running Obsidian version (`apiVersion`). */
+  appVersion: string;
   /** Hash of a file's current content, as Sync computes it (SHA-256 hex of its bytes), or null if unreadable. */
   hashFile(path: string): Promise<string | null>;
   /** Delay before writing the manifest after a change. Default 300 ms. */
@@ -76,7 +78,7 @@ export class SyncPrivacy {
     this.host = host;
     this.app = host.app;
     this.settings = new SyncedSettingsStore({ load: () => host.loadSettings(), save: (d) => host.saveSettings(d) });
-    this.hooks = new SyncHooks(this.app);
+    this.hooks = new SyncHooks(this.app, host.appVersion);
     this.tagBlocking = new TagBlocking({
       app: this.app,
       hooks: this.hooks,
