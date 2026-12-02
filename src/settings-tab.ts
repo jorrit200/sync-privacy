@@ -106,6 +106,39 @@ export class SyncPrivacySettingTab extends PluginSettingTab {
               }),
           },
           {
+            name: "Obsidian version",
+            render: (setting) => {
+              let button: ButtonComponent | undefined;
+              setting.addButton((b) => {
+                button = b
+                  .setButtonText("Resume Sync on this version")
+                  .setCta()
+                  .onClick(async () => {
+                    await this.engine.acceptVersion();
+                    new Notice(`Sync resumed on Obsidian ${this.engine.status().obsidianVersion}.`);
+                  });
+              });
+              return this.live((s) => {
+                const v = s.obsidianVersion;
+                const verified = `Verified: ${s.verifiedVersions.join(", ")}.`;
+                setting.setDesc(
+                  s.versionVerified
+                    ? `${v}, verified.`
+                    : s.versionAccepted
+                      ? `${v}: not verified, accepted on this device. ${verified}`
+                      : s.versionHold
+                        ? desc(
+                            `${v}: not verified. ${verified} Sync may behave differently on it, so Sync stays paused on this device. ` +
+                              "**Resume Sync on this version** resumes it, here and after restarts.",
+                          )
+                        : `${v}: not verified. ${verified} This device blocks nothing, so Sync runs as usual.`,
+                );
+                setting.descEl.toggleClass("mod-warning", s.versionHold);
+                button?.buttonEl.toggle(s.versionHold);
+              });
+            },
+          },
+          {
             name: "Blocked notes",
             render: (setting) =>
               this.live((s) => {
