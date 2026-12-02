@@ -40,7 +40,7 @@ Design:
 
 ## Steps
 
-1. [ ] FR-21 in the requirements.
+1. [x] FR-21 in the requirements.
 2. [ ] Requirement tests for FR-21 (failing).
 3. [ ] `src/cli.ts` and its unit tests.
 4. [ ] Wire it into `main.ts`.
