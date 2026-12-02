@@ -40,5 +40,5 @@ More privacy features are planned, and they'll add settings. Without a version, 
 5. [x] Newer-version handling: synced settings read-only, local storage fails closed, each with a notice.
 6. [x] Settings tab shows read-only tracked tags and the reason.
 7. [x] Real-Sync test for saving and external changes.
-8. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
+8. [x] Verify: tests, randomised runs, real-Sync tests, measurements.
 9. [ ] Docs, remove plan.
