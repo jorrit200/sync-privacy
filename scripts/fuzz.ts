@@ -3,6 +3,7 @@
 // checked after every step.
 //
 //   general   tagging, block list and tracked tag changes, restarts, crashes,
+//             restarts on unverified Obsidian versions and accepting them,
 //             disable/enable, copy removal, renames, edits on work.
 //             Invariant: no note is ever deleted on the server.
 //   leak      only operations that must never leak.
@@ -54,6 +55,8 @@ function noRemoteDeletion(r: Run, paths: string[], where: string): void {
   for (const q of paths) if (!r.world.server.current(q)) throw new Error(`${where}: ${q} deleted on the server`);
 }
 
+const guard = { heldSteps: 0 };
+
 async function general(seed: number): Promise<void> {
   const rnd = rng(seed);
   const paths = ["a.md", "b.md", "c/d.md", "e.md", "f.md"];
@@ -62,12 +65,19 @@ async function general(seed: number): Promise<void> {
   for (let step = 0; step < 120; step++) {
     const p = paths[rnd(paths.length)];
     const w = [home, phone][rnd(2)];
-    switch (rnd(10)) {
+    switch (rnd(11)) {
       case 0: if (w.app) await w.write(p, note([P], "e" + step)); break;
       case 1: if (w.app) await w.write(p, note([], "e" + step)); break;
       case 2: await work.engine?.setBlockList(rnd(2) ? [P] : []); break;
       case 3: await w.engine?.setTrackedTags(rnd(3) ? [P] : []); break;
-      case 4: await work.restart(rnd(3) ? "enabled" : "crashed"); break;
+      case 4:
+        // A new Obsidian version now and then, verified or not.
+        switch (rnd(5)) {
+          case 0: work.appVersion = "1.15.1"; break;
+          case 1: case 2: work.appVersion = `9.9.${step}`; break;
+        }
+        await work.restart(rnd(3) ? "enabled" : "crashed");
+        break;
       case 5: await phone.quit(); await phone.boot(); break;
       case 6: if (work.engine) { await work.disable(); await work.enable(); } break;
       case 7: if (work.engine) await work.engine.removeExistingCopies(); break;
@@ -79,8 +89,16 @@ async function general(seed: number): Promise<void> {
         }
         break;
       case 9: if (work.engine && work.has(p)) await work.write(p, note([P], "work " + step)); break;
+      case 10:
+        // While the guard holds: Sync's own resume (refused), or accepting the version.
+        if (work.engine?.status().versionHold) {
+          if (rnd(3)) work.sync.setPause(false);
+          else await work.engine.acceptVersion();
+        }
+        break;
     }
     await world.settle();
+    if (work.engine?.status().versionHold) guard.heldSteps++;
     noRemoteDeletion(r, paths, `general seed ${seed} step ${step}`);
   }
 }
@@ -223,6 +241,7 @@ for (const [name, run, seeds] of [
   failures += failed;
   console.log(`${name}: ${seeds} seeds, ${failed} failed`);
 }
+console.log(`general: the version guard held Sync paused for ${guard.heldSteps} steps`);
 console.log(`unprotect end state: ${totals.removed} notes removed from work, ${totals.keptEdited} kept with unsynced edits`);
 console.log(`failures ${failures}`);
 process.exit(failures ? 1 : 0);
