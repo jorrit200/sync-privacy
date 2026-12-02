@@ -407,7 +407,7 @@ describe("safety", () => {
     for (const p of paths) await home.write(p, note([P], p));
     await world.settle();
     for (let step = 0; step < 150; step++) {
-      const p = paths[rnd(paths.length)]!;
+      const p = paths[rnd(paths.length)];
       switch (rnd(8)) {
         case 0: await home.write(p, note([P], "edit " + step)); break;
         case 1: await home.write(p, note([], "edit " + step)); break;

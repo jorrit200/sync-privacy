@@ -43,7 +43,7 @@ export class Device {
 
   async enable(): Promise<void> {
     this.engine = new SyncPrivacy({
-      app: this.app as never,
+      app: this.app,
       loadSettings: async () => structuredClone(this.settings) as never,
       saveSettings: async (s: unknown) => {
         this.settings = structuredClone(s);
