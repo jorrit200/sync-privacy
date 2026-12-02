@@ -16,6 +16,8 @@ The official sample plugin, Tasks, Templater and Quick Switcher++ all lint with 
 - **Lint:**
   - Add ESLint with `eslint-plugin-obsidianmd` and `typescript-eslint` as devDependencies, configured like `obsidianmd/obsidian-sample-plugin`'s `eslint.config.mts`.
   - Add `npm run lint`, and fix what it reports. If a rule conflicts with a deliberate design (for example hooking internals), disable it on that line with a comment saying why.
+  - ESLint 9, like the sample plugin: `eslint-plugin-import`, which `eslint-plugin-obsidianmd` depends on, doesn't support ESLint 10 yet.
+  - **TypeScript 6.0 instead of 7.0.** typescript-eslint parses through TypeScript's compiler API and supports `typescript <6.1`. TypeScript 7.0 (the Go compiler) has no such API, so linting can't run on it. One compiler for typecheck and lint is simpler than TypeScript 7 for `tsc` next to an aliased 6.0 for ESLint. The project is small, so 7.0's speed doesn't matter, and 6.0 also brings back `tsserver` for editors.
 - **Settings tab:**
   - Group the settings with `SettingGroup` (1.11+, below `minAppVersion` 1.15.1): blocking (tracked tags, block list, protect locally edited files), then status.
   - Sentence case everywhere, with short descriptions and bold for literal UI labels.
