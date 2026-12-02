@@ -42,7 +42,7 @@ Design:
 
 1. [x] FR-21 in the requirements.
 2. [x] Requirement tests for FR-21 (failing).
-3. [ ] `src/cli.ts` and its unit tests.
+3. [x] `src/cli.ts` and its unit tests.
 4. [ ] Wire it into `main.ts`.
 5. [ ] Real-Sync tests use the commands.
 6. [ ] Verify: tests, lint, randomised runs, real-Sync tests, measurements.
