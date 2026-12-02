@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { decodePath, encodePath, parse, serialize, type Entries } from "../src/manifest.ts";
-import { carries, tagsOf, trackedTagsOf } from "../src/tags.ts";
+import { decodePath, encodePath, parse, serialize, type Entries } from "../src/features/tag-blocking/manifest.ts";
+import { carries, tagsOf, trackedTagsOf } from "../src/features/tag-blocking/tags.ts";
 
 test("tags: frontmatter, inline, nested and case", () => {
   const tags = tagsOf({ frontmatter: { tags: ["Personal/Health", "#x"] }, tags: [{ tag: "#Work" }] });

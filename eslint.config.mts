@@ -30,8 +30,8 @@ export default defineConfig(
     },
   },
   {
-    // The engine has no DOM and runs under Node in the tests: its timers belong to no window.
-    files: ["src/engine.ts"],
+    // The engine, the Sync hooks and the features have no DOM and run under Node in the tests: their timers belong to no window.
+    files: ["src/engine.ts", "src/sync/**/*.ts", "src/features/**/*.ts"],
     rules: { "obsidianmd/prefer-window-timers": "off" },
   },
   {
