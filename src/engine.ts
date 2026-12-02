@@ -9,6 +9,7 @@
 
 import { type Entries, entriesFromJSON, entriesToJSON, parse, serialize } from "./manifest.ts";
 import { LOCAL_KEYS, type LocalStore, SyncedSettingsStore, migrateLocal, readLocal } from "./settings.ts";
+import { SyncHooks, type SyncLike } from "./sync/hooks.ts";
 import { carries, normalizeTags, tagsOf, trackedTagsOf, type MetadataLike } from "./tags.ts";
 
 export const MANIFEST_DIR = "sync-privacy";
@@ -42,38 +43,6 @@ export interface AppLike extends LocalStore {
   };
   metadataCache: Evented & { getFileCache(file: FileLike): MetadataLike | null };
   internalPlugins: { getPluginById(id: string): { enabled: boolean; instance: unknown } | null };
-}
-
-/** The Sync internals sync-privacy hooks. Checked at runtime by `checkSync`. */
-interface ServerFileLike {
-  path: string;
-  /** Sync device name of the device that pushed this version. */
-  device?: string;
-  hash: string;
-  folder: boolean;
-  deleted: boolean;
-}
-/** Function members are properties: sync-privacy replaces some and calls the originals with Sync as `this`. */
-interface SyncLike {
-  deviceName?: string;
-  /** Set by Sync once it has loaded its saved state. */
-  dataLoaded?: boolean;
-  pause: boolean;
-  dirty?: boolean;
-  filter: {
-    filterCache: Record<string, boolean>;
-    allowSyncFile: (path: string, folder: boolean) => boolean;
-    _allowSyncFile: (path: string, folder: boolean) => boolean;
-  };
-  serverFiles: Record<string, ServerFileLike>;
-  newServerFiles: ServerFileLike[];
-  /** `hash` is cleared when the file changes; `synchash` is the content last exchanged with the server. */
-  localFiles: Record<string, { hash: string; synchash?: string }>;
-  changeFilter: (fn: (filter: unknown) => void) => void;
-  setPause: (pause: boolean) => void;
-  saveData: () => Promise<void>;
-  requestSync: () => Promise<void>;
-  _sync: () => Promise<boolean>;
 }
 
 export interface Host {
@@ -111,29 +80,6 @@ export interface Status {
   manifestPath: string;
 }
 
-/** Lists the Sync internals that are missing or not of the expected type. */
-export function checkSync(sync: unknown): string[] {
-  if (!sync || typeof sync !== "object") return ["sync plugin instance"];
-  const problems: string[] = [];
-  const field = (o: unknown, k: string): unknown => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined);
-  const fn = (o: unknown, k: string, label = k) => typeof field(o, k) !== "function" && problems.push(label);
-  const obj = (o: unknown, k: string, label = k) => {
-    const v = field(o, k);
-    if (typeof v !== "object" || v === null) problems.push(label);
-  };
-  const filter = field(sync, "filter");
-  obj(sync, "filter");
-  fn(filter, "_allowSyncFile", "filter._allowSyncFile");
-  fn(filter, "allowSyncFile", "filter.allowSyncFile");
-  obj(filter, "filterCache", "filter.filterCache");
-  if (!Array.isArray(field(sync, "newServerFiles"))) problems.push("newServerFiles");
-  obj(sync, "serverFiles");
-  obj(sync, "localFiles");
-  if (typeof field(sync, "pause") !== "boolean") problems.push("pause");
-  for (const k of ["changeFilter", "setPause", "saveData", "requestSync", "_sync"]) fn(sync, k);
-  return problems;
-}
-
 const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
 const isMarkdown = (path: string) => path.toLowerCase().endsWith(".md");
 const isManifest = (path: string) => path.startsWith(MANIFEST_DIR + "/");
@@ -141,12 +87,13 @@ const isManifest = (path: string) => path.startsWith(MANIFEST_DIR + "/");
 export class SyncPrivacy {
   private host: Host;
   private app: AppLike;
-  private sync: SyncLike | null = null;
+  private hooks: SyncHooks;
   private debounceMs: number;
 
   private deviceId = "";
   private settings: SyncedSettingsStore;
   private blockList: string[] = [];
+  /** The user's own Sync pause choice, as loaded. */
   private userPaused = false;
   private protectLocal = true;
   /** Local storage comes from a newer version: nothing is read from or written to it. */
@@ -174,15 +121,9 @@ export class SyncPrivacy {
   private releasing = new Set<string>();
   private blocked = new Set<string>();
 
-  private hooked = false;
-  private problems: string[] = [];
-  private originals: Partial<Pick<SyncLike, "_sync" | "saveData" | "setPause">> & {
-    allow?: SyncLike["filter"]["_allowSyncFile"];
-  } = {};
   private refs: { source: Evented; ref: EventRef }[] = [];
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
-  private internalPause = false;
   private removing = false;
   private removeAgain = false;
   private listeners = new Set<(status: Status) => void>();
@@ -195,10 +136,32 @@ export class SyncPrivacy {
     this.app = host.app;
     this.debounceMs = host.debounceMs ?? 300;
     this.settings = new SyncedSettingsStore({ load: () => host.loadSettings(), save: (d) => host.saveSettings(d) });
+    this.hooks = new SyncHooks(this.app);
+    this.hooks.add({
+      allow: (path) => this.allow(path),
+      beforeStep: () => this.beforeStep(),
+      afterStep: () => this.afterStep(),
+      needsFailClosed: () => this.blockList.length > 0,
+      release: () => {
+        this.blocked = new Set();
+        this.held.clear();
+        this.pending.clear();
+        this.releasing.clear();
+      },
+    });
   }
 
   get manifestPath(): string {
     return `${MANIFEST_DIR}/${this.deviceId}.md`;
+  }
+
+  /** Sync, once found with the expected shape. */
+  private get sync(): SyncLike | null {
+    return this.hooks.sync;
+  }
+
+  private get hooked(): boolean {
+    return this.hooks.hooked;
   }
 
   private get active(): boolean {
@@ -224,31 +187,24 @@ export class SyncPrivacy {
         "sync-privacy: this device's settings were saved by a newer version of sync-privacy. " +
           "Tag blocking is not active and Sync stays paused to keep blocked notes safe. Update sync-privacy to resume.",
       );
-      const sync = this.app.internalPlugins.getPluginById("sync")?.instance;
-      if (sync && typeof (sync as SyncLike).setPause === "function") (sync as SyncLike).setPause(true);
+      this.hooks.pauseUnhooked();
       return;
     }
 
-    const sync = this.app.internalPlugins.getPluginById("sync")?.instance ?? null;
-    this.problems = checkSync(sync);
-    if (this.problems.length) {
+    // On failure, the hooks pause Sync while the block list is set.
+    const failure = await this.hooks.attach();
+    if (failure === "unexpected") {
       this.host.notify(
-        `sync-privacy: Obsidian Sync doesn't look as expected (${this.problems.join(", ")}). ` +
+        `sync-privacy: Obsidian Sync doesn't look as expected (${this.hooks.problems.join(", ")}). ` +
           (this.blockList.length ? "Sync stays paused to keep blocked notes safe." : "Tag blocking is unavailable."),
       );
-      if (this.blockList.length && sync && typeof (sync as SyncLike).setPause === "function") (sync as SyncLike).setPause(true);
       return;
     }
-    this.sync = sync as SyncLike;
-    // Sync loads its saved state once the layout is ready, overwriting pause and its file lists.
-    if (!(await this.syncDataLoaded())) {
-      this.problems = ["Sync never finished loading its data"];
+    if (failure === "not loaded") {
       this.host.notify("sync-privacy: Obsidian Sync didn't finish loading; tag blocking is not active.");
-      if (this.blockList.length) this.sync.setPause(true);
-      this.sync = null;
       return;
     }
-    this.installHooks();
+    this.hooks.install(this.userPaused);
     this.registerEvents();
 
     this.rebuildOwn();
@@ -261,56 +217,25 @@ export class SyncPrivacy {
     await this.loadOthers();
     this.refilter();
 
-    if (this.active) await this.persistPause();
-    this.setPauseInternal(this.userPaused);
-    void this.sync.requestSync();
-  }
-
-  private async syncDataLoaded(timeoutMs = 60_000): Promise<boolean> {
-    const s = this.sync as unknown as { dataLoaded?: unknown };
-    const start = Date.now();
-    while (s.dataLoaded === false || (s.dataLoaded === undefined && "dataLoaded" in s)) {
-      if (Date.now() - start > timeoutMs) return false;
-      await new Promise((r) => setTimeout(r, 50));
-    }
-    return true;
+    await this.hooks.resume();
   }
 
   /** User disabled or uninstalled the plugin: let Sync catch up on everything, then run plainly. */
   async stop(): Promise<void> {
     if (!this.hooked) return this.teardown();
-    const sync = this.sync!;
-    sync.changeFilter(() => {
-      this.blocked = new Set();
-      this.held.clear();
-      this.pending.clear();
-      this.releasing.clear();
-      this.hooked = false;
-    });
+    this.hooks.releaseAll();
     this.teardown();
-    sync.dirty = true;
-    await sync.saveData();
-    void sync.requestSync();
+    await this.hooks.runUnhooked();
   }
 
   /** Any other unload (reload, quit): keep Sync paused while unfiltered. */
   unload(): void {
-    if (this.active) this.sync!.pause = true;
-    this.hooked = false;
+    this.hooks.deactivate();
     this.teardown();
   }
 
   private teardown(): void {
-    const sync = this.sync;
-    if (sync) {
-      const { allow, _sync, saveData, setPause } = this.originals;
-      if (allow) sync.filter._allowSyncFile = allow;
-      if (_sync) sync._sync = _sync;
-      if (saveData) sync.saveData = saveData;
-      if (setPause) sync.setPause = setPause;
-      sync.filter.filterCache = {};
-    }
-    this.originals = {};
+    this.hooks.remove();
     for (const { source, ref } of this.refs) source.offref(ref);
     this.refs = [];
     for (const t of this.timers) clearTimeout(t);
@@ -319,7 +244,6 @@ export class SyncPrivacy {
     this.writeTimer = null;
     if (this.changeTimer) clearTimeout(this.changeTimer);
     this.changeTimer = null;
-    this.hooked = false;
   }
 
   // ---- settings ----
@@ -332,7 +256,7 @@ export class SyncPrivacy {
     this.changed();
     if (!this.hooked) return;
     this.refilter();
-    if (this.active !== wasActive) await this.persistPause();
+    if (this.active !== wasActive) await this.hooks.persistPause();
     void this.sync!.requestSync();
   }
 
@@ -394,7 +318,7 @@ export class SyncPrivacy {
     const existingCopies = [...this.blocked].filter((p) => this.app.vault.getAbstractFileByPath(p)).sort();
     return {
       hooked: this.hooked,
-      problems: [...this.problems],
+      problems: [...this.hooks.problems],
       localSettingsNewer: this.localNewer,
       settingsReadOnly: this.settings.readOnly,
       blockList: [...this.blockList],
@@ -482,64 +406,14 @@ export class SyncPrivacy {
     this.app.saveLocalStorage(LOCAL_KEYS.manifests, o);
   }
 
-  // ---- Sync hooks ----
+  // ---- Sync ----
 
-  private installHooks(): void {
-    const sync = this.sync!;
-    const filter = sync.filter;
-    const allow = filter._allowSyncFile;
-    const _sync = sync._sync;
-    const saveData = sync.saveData;
-    const setPause = sync.setPause;
-    this.originals = { allow, _sync, saveData, setPause };
-
-    filter._allowSyncFile = (path: string, folder: boolean) => {
-      if (this.hooked && !isManifest(path)) {
-        if (this.blocked.has(path)) return false;
-        if ((this.held.has(path) || this.pending.has(path)) && !this.hasPendingDownload(path)) return false;
-      }
-      return allow.call(filter, path, folder);
-    };
-    sync._sync = async () => {
-      await this.beforeStep();
-      const did = await _sync.call(sync);
-      const changed = await this.afterStep();
-      return did || changed;
-    };
-    sync.saveData = () => {
-      if (!this.active) return saveData.call(sync);
-      const p = sync.pause;
-      sync.pause = true;
-      try {
-        return saveData.call(sync);
-      } finally {
-        sync.pause = p;
-      }
-    };
-    sync.setPause = (pause: boolean) => {
-      if (!this.internalPause) {
-        this.userPaused = pause;
-        this.app.saveLocalStorage(LOCAL_KEYS.userPaused, pause);
-      }
-      return setPause.call(sync, pause);
-    };
-    filter.filterCache = {};
-    this.hooked = true;
-  }
-
-  private setPauseInternal(pause: boolean): void {
-    this.internalPause = true;
-    try {
-      this.sync!.setPause(pause);
-    } finally {
-      this.internalPause = false;
-    }
-  }
-
-  /** Writes Sync's state now, so the persisted pause matches whether blocking is active. */
-  private async persistPause(): Promise<void> {
-    this.sync!.dirty = true;
-    await this.sync!.saveData();
+  /** The filter: false for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. */
+  private allow(path: string): boolean | undefined {
+    if (isManifest(path)) return undefined;
+    if (this.blocked.has(path)) return false;
+    if ((this.held.has(path) || this.pending.has(path)) && !this.hasPendingDownload(path)) return false;
+    return undefined;
   }
 
   private hasPendingDownload(path: string): boolean {
@@ -588,14 +462,12 @@ export class SyncPrivacy {
   /** Recomputes the blocked set through changeFilter. Returns true when files were re-queued. */
   private refilter(): boolean {
     if (!this.hooked) return false;
-    const sync = this.sync!;
-    const before = sync.newServerFiles.length;
-    sync.changeFilter(() => {
+    const requeued = this.hooks.refilter(() => {
       this.blocked = this.computeBlocked();
     });
     this.changed();
     void this.removeUnprotected();
-    return sync.newServerFiles.length !== before;
+    return requeued;
   }
 
   /**
