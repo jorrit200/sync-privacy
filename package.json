@@ -8,7 +8,8 @@
     "typecheck": "tsc -p tsconfig.json",
     "test": "node --test \"test/*.test.ts\"",
     "measure": "node scripts/measure.ts",
-    "test:sync": "node --test --test-concurrency=1 --test-timeout=600000 scripts/test-sync.ts"
+    "test:sync": "node --test --test-concurrency=1 --test-timeout=600000 scripts/test-sync.ts",
+    "lint": "eslint ."
   },
   "repository": {
     "type": "git",
@@ -23,10 +24,16 @@
   "author": "jorrit200",
   "private": true,
   "devDependencies": {
+    "@eslint/js": "^9.39.5",
     "@types/node": "^26.6.11",
     "esbuild": "^0.28.2",
+    "eslint": "^9.39.5",
+    "eslint-plugin-obsidianmd": "^0.6.0",
+    "globals": "^17.15.0",
+    "jiti": "^2.7.0",
     "obsidian": "^1.14.4",
-    "typescript": "~6.0.3"
+    "typescript": "~6.0.3",
+    "typescript-eslint": "^8.74.0"
   },
   "allowScripts": {
     "esbuild": false
