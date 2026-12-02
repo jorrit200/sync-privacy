@@ -1,6 +1,16 @@
 # Design
 
-How sync-privacy meets [the requirements](REQUIREMENTS.md). The engine lives in `src/engine.ts`. `src/main.ts` only wires it into Obsidian.
+How sync-privacy meets [the requirements](REQUIREMENTS.md).
+
+## Layout
+
+- `src/main.ts` only wires the plugin into Obsidian: the engine, the settings tab, the unload paths.
+- `src/engine.ts`, `SyncPrivacy`: the core. It loads and saves both settings stores, handles settings from newer versions, owns the status and its listeners, and starts and stops the Sync hooks and the features. Everything Obsidian-specific comes in through a `Host`, so it runs against the real app and the test fakes alike.
+- `src/sync/`: the only code that touches Sync's internals.
+  - `hooks.ts`: the Sync types, the shape check and `SyncHooks`, which installs the hooks and runs the features (see Hooks).
+  - `around.ts`: stacking-safe method patching.
+- `src/features/tag-blocking/`: tag blocking, the first feature. `tag-blocking.ts` keeps the manifests, the blocked set, holds and pending paths, and removes unprotected copies. `manifest.ts` is the manifest format, `tags.ts` tag matching.
+- `src/settings.ts` and `src/migrations/`: both settings stores, versioned as a whole for every feature. `src/settings-tab.ts`: the settings tab.
 
 ## Manifests
 
@@ -28,16 +38,22 @@ Deleting a blocked path locally is safe: Sync's filter rejects the path, so the 
 
 ## Hooks
 
-sync-privacy replaces four properties on the Sync plugin instance and restores them on unload:
+`SyncHooks` (`src/sync/hooks.ts`) patches four methods of the Sync plugin instance. Features never patch Sync themselves; they register with the hooks:
 
-| Hook | Does |
-|---|---|
-| `filter._allowSyncFile` | Returns false for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. |
-| `_sync` (one Sync step) | Before: moves queued manifest downloads to the front, drops cached filter results for held and pending paths, releases holds. After: re-reads manifests whose server record changed, recomputes the blocked set, re-filters if it changed. |
-| `saveData` | While blocking is active, the saved `pause` is always true. |
-| `setPause` | Records the user's own pause choice in local storage. |
+| Hook | Does | Tag blocking's part |
+|---|---|---|
+| `filter._allowSyncFile` | Asks each feature's `allow(path, folder)`: `false` blocks the path, `undefined` has no opinion. Any `false` wins; otherwise Sync's own filter decides. | False for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. |
+| `_sync` (one Sync step) | Runs each feature's `beforeStep()`, the step, then each `afterStep()`. Sync runs another step when its own step or any `afterStep()` asks. | Before: moves queued manifest downloads to the front, drops cached filter results for held and pending paths, releases holds. After: re-reads manifests whose server record changed, recomputes the blocked set, re-filters if it changed. |
+| `saveData` | While any feature's `needsFailClosed()` is true, the saved `pause` is always true. | Needs fail-closed while the block list is set. |
+| `setPause` | Records the user's own pause choice in local storage. | |
 
-**All changes to the blocked set go through Sync's own `changeFilter`.** It queues newly allowed files for download at the front of the queue. Otherwise Sync's next step would find a remote file that is missing locally and now allowed, treat it as a local deletion and delete it on the server. Holds and pending paths only ever keep local changes back, so releasing them needs no re-queueing.
+A feature also gives `release()`, called inside the final `changeFilter` when the plugin is disabled, to drop everything it blocks. The hooks also own finding Sync, the shape check, waiting for `dataLoaded`, and pausing and resuming Sync (see Fail closed).
+
+**The patches stack with other plugins'.** They are installed with `around` (`src/sync/around.ts`), modelled on `monkey-around`, which Tag Wrangler and many other plugins use. Each patch wraps the method that is there when it is installed. Unloading removes a patch that is still outermost; a patch another plugin has wrapped since becomes a pass-through instead, so the other plugin's patch keeps working, and it takes itself out once it is outermost again. Sync's own methods return only when every patch is gone. Two differences from `monkey-around` keep the filter path short: an inherited method is captured once at install time instead of being looked up on the prototype on every call, and wrappers don't inherit the wrapped function's properties.
+
+The filter path allocates nothing: the hooks walk the features that have an `allow` with an index loop.
+
+**All changes to the blocked set go through Sync's own `changeFilter`**, through `SyncHooks.refilter(fn)`. It queues newly allowed files for download at the front of the queue. Otherwise Sync's next step would find a remote file that is missing locally and now allowed, treat it as a local deletion and delete it on the server. Holds and pending paths only ever keep local changes back, so releasing them needs no re-queueing.
 
 ## Order of manifest and note
 
@@ -85,6 +101,7 @@ Tracked tags and the block list apply on a button, not per keystroke: an interme
 
 ## Testing
 
+- `test/sync/` tests `around` (stacking, removal in every order) and `SyncHooks` against the fake Sync, including another plugin's patches made after ours that must keep working when sync-privacy unloads.
 - `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. Like the real client, it records `synchash` on upload and download and keeps its local file records across restarts. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
 - `test/requirements.test.ts` covers FR-1 to FR-19 with several fake devices sharing one fake server.
 - `test/settings.test.ts` covers loading, saving and versions of both stores; `test/migrations/` has one test per migration.
