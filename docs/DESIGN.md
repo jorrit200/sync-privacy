@@ -48,17 +48,36 @@ sync-privacy replaces four properties on the Sync plugin instance and restores t
 
 - **Startup**: while blocking is active, Sync's saved state always says paused. On startup Sync (a core plugin) therefore stays paused until sync-privacy has loaded, waited for Sync to load its saved state (`dataLoaded`), installed its hooks and read the manifests. Only then does it resume Sync, unless the user had paused it. If the plugin is missing or crashed, Sync simply stays paused.
 - **Unexpected internals**: if any hooked internal is missing or has the wrong type, no hooks are installed and a blocking device keeps Sync paused. The notice names what is missing.
+- **Per-device settings from a newer version**: no hooks are installed and Sync is paused, whether or not the device blocks (see Settings).
 - **Unload**: when a plugin is disabled or uninstalled, Obsidian removes it from `enabledPlugins` before unloading it, but not on reload or quit. On a disable, sync-privacy re-allows everything through `changeFilter`, so Sync downloads the blocked notes, and saves the real pause state. On any other unload it pauses Sync in memory before removing its hooks.
 
 ## Settings
 
-- **Tracked tags**: synced, in the plugin's `data.json`.
+- **Synced**, in the plugin's `data.json`: the tracked tags.
 - **Local storage** (per vault and device): the block list, whether local edits are protected, the device id, the user's pause choice and the last readable manifests.
+
+`src/settings.ts` owns both shapes, their defaults and their versions.
+
+### Versions and migrations
+
+- **Both stores carry a version**: `version` in `data.json`, `sync-privacy:version` in local storage. Missing means version 0, the first, unversioned shape.
+- **Migrations:** one file per migration in `src/migrations/`, each `{to, description, migrate}`, with its own test in `test/migrations/`. `src/migrations/index.ts` lists them in order, and the current version is the number of migrations. A migration keeps the meaning of the settings and the keys it doesn't know.
+- **Load:** migrate what was stored, then fill in defaults for missing keys. Unknown keys are kept. Migrating first means a migration sees exactly what was stored, not defaults of a later shape.
+  - Loading `data.json` never writes it. Its migrations run again on every load until the next save writes the current version, so an update doesn't make every device rewrite the file and sync it to the others.
+  - Loading local storage writes only its version key.
+- **Save:** read `data.json` again, migrate it, overwrite only the keys this device changed, and write the result with the current version. Settings Sync brought in the meantime and keys this version doesn't know survive. Loads and saves are queued, so they never interleave. Obsidian's API has no compare-and-swap, so a change written by Sync between that read and the write can still be lost; the window is one read and one write.
+- **External changes:** Obsidian calls `onExternalSettingsChange` when `data.json` changes on disk. The engine loads and migrates it again (`reloadSettings`) and applies changed tracked tags by rebuilding its manifest. An unreadable file, for example half-written, is ignored; the complete write triggers another call.
+- **`data.json` from a newer version** (a higher version, or one that isn't a number): read as far as understood, never written. The user is told once in a notice, and the settings tab locks the tracked tags with the reason. A save re-reads the file first, so it also writes nothing when a newer file arrived after loading.
+- **Local storage from a newer version:** fail closed, as with unexpected Sync internals. A newer version may keep the block list elsewhere, and reading only today's keys could then show an empty block list and download blocked notes. No hooks are installed, Sync is paused, nothing is read from or written to local storage, and the notice and Status say why.
+- **For future versions:** an older device reads `trackedTags` from newer settings. Keep it a list of tags to track: a newer version that drops or renames it would make older writers rebuild their manifests without those tags, unblocking the notes elsewhere.
+
+### Settings tab
 
 The settings tab (`src/settings-tab.ts`) uses Obsidian's declarative settings API (`getSettingDefinitions()`, 1.13+), so its settings appear in the settings search:
 
 - **Protect locally edited files** is a `toggle` control. The tab's `getControlValue`/`setControlValue` map it to the engine, since the value is in local storage, not `data.json`.
 - **Tracked tags and the block list** are `render` rows: a text field and an **Apply** button. A text being typed is kept on the tab, not only in the DOM, so a re-render doesn't lose it.
+  - Each row also subscribes to status: while its settings come from a newer version, its field and button are disabled and the reason shows under it. The protect toggle shows a notice instead of changing.
 - **Status rows update live.** The engine's `onChange(listener)` calls its listeners when `status()` changes, at most once per 500 ms. Each status row subscribes in its `render` callback, updates its own DOM in place, and returns the unsubscribe as the row's cleanup. Obsidian runs that cleanup when the row is re-rendered, the tab is switched or the settings are closed. The tab never calls `update()` for status, because that re-renders every `render` row, including a text field being typed in.
 - **Notices**: confirmations after **Apply** time out. The engine's own notices are failures, so they stay until clicked.
 
@@ -67,5 +86,7 @@ Tracked tags and the block list apply on a button, not per keystroke: an interme
 ## Testing
 
 - `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. Like the real client, it records `synchash` on upload and download and keeps its local file records across restarts. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
-- `test/requirements.test.ts` covers FR-1 to FR-17 with several fake devices sharing one fake server.
-- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault.
+- `test/requirements.test.ts` covers FR-1 to FR-19 with several fake devices sharing one fake server.
+- `test/settings.test.ts` covers loading, saving and versions of both stores; `test/migrations/` has one test per migration.
+- `scripts/fuzz.ts` (`npm run fuzz`) runs random operations across three fake devices and checks the safety invariants after every step: no note is ever deleted on the server, no tagged version reaches the blocking device, and nothing written on the blocking device is lost.
+- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault. It also checks settings saves, external changes and newer settings through the real `loadData`/`saveData`.
