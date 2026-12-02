@@ -375,6 +375,107 @@ describe("blocking", () => {
   });
 });
 
+describe("settings", () => {
+  const VERSION_KEY = "sync-privacy:version";
+
+  test("FR-19 settings without a version are migrated and keep their meaning", async () => {
+    const world = new World();
+    const home = await world.device("home", "missing");
+    home.settings = { trackedTags: [P] };
+    await home.enable();
+    const work = await world.device("work", "missing", { syncPaused: true });
+    work.settings = { trackedTags: [P] };
+    work.local.set("sync-privacy:blockList", [P]);
+    work.local.set("sync-privacy:protectLocal", false);
+    await work.enable();
+    assert.deepEqual(home.settings, { trackedTags: [P] }, "loading writes nothing");
+    assert.equal(work.local.get(VERSION_KEY), 1, "local storage is stamped with its version");
+    assert.deepEqual(work.engine!.status().blockList, [P]);
+    assert.equal(work.engine!.status().protectLocal, false);
+    await home.write("a.md", note([P]));
+    await world.settle();
+    assert.ok(!work.has("a.md"), "tracked and blocked as before");
+    await home.engine!.setTrackedTags([P, "health"]);
+    assert.deepEqual(home.settings, { version: 1, trackedTags: [P, "health"] });
+  });
+
+  test("FR-19 saving keeps settings changed elsewhere and settings this version doesn't know", async () => {
+    const { home } = await setup({ work: false });
+    // Sync brought a newer file meanwhile, from a device with a newer plugin on the same version.
+    home.settings = { version: 1, trackedTags: ["other"], future: { a: 1 } };
+    await home.engine!.setTrackedTags([P, "health"]);
+    assert.deepEqual(home.settings, { version: 1, trackedTags: [P, "health"], future: { a: 1 } });
+  });
+
+  test("FR-19 synced settings from a newer version are read but never overwritten", async () => {
+    const world = new World();
+    const home = await world.device("home", "missing");
+    const newer = { version: 99, trackedTags: [P], reshaped: { tags: [P] } };
+    home.settings = structuredClone(newer);
+    await home.enable();
+    const work = await world.device("work");
+    await work.engine!.setBlockList([P]);
+    assert.deepEqual(home.engine!.status().trackedTags, [P], "understood settings are used");
+    assert.equal(home.engine!.status().settingsReadOnly, true);
+    assert.equal(home.notices.filter((n) => n.includes("newer")).length, 1, home.notices.join("\n"));
+    await home.engine!.setTrackedTags(["other"]);
+    await home.engine!.reloadSettings();
+    assert.deepEqual(home.settings, newer, "never written");
+    assert.deepEqual(home.engine!.status().trackedTags, [P]);
+    assert.equal(home.notices.filter((n) => n.includes("newer")).length, 1, "told once");
+    await home.write("a.md", note([P]));
+    await world.settle();
+    assert.ok(!work.has("a.md"), "still listed in the manifest");
+  });
+
+  test("FR-19 a save that finds newer settings on disk writes nothing", async () => {
+    const { home } = await setup({ work: false });
+    const newer = { version: 99, trackedTags: ["other"] };
+    home.settings = structuredClone(newer);
+    await home.engine!.setTrackedTags([P, "health"]);
+    assert.deepEqual(home.settings, newer);
+    assert.equal(home.engine!.status().settingsReadOnly, true);
+    assert.ok(home.notices.some((n) => n.includes("newer")), home.notices.join("\n"));
+  });
+
+  test("FR-19 per-device settings from a newer version install no hooks and keep Sync paused", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    for (const d of [home, work]) {
+      await d.quit();
+      await d.boot("missing");
+      d.local.set(VERSION_KEY, 99);
+      d.local.delete("sync-privacy:blockList");
+      const before = new Map(d.local);
+      await d.enable();
+      assert.equal(d.engine!.status().hooked, false, d.name);
+      assert.ok(d.sync.pause, `${d.name}: Sync paused`);
+      assert.ok(d.notices.some((n) => n.includes("newer")), d.notices.join("\n"));
+      assert.deepEqual(new Map(d.local), before, `${d.name}: local storage untouched`);
+    }
+    await world.settle();
+    assert.ok(!work.has("s.md"));
+    assert.ok(!deletedOnServer(world, "s.md"));
+  });
+
+  test("FR-19 synced settings changed on disk apply without a restart", async () => {
+    const { world, home, work } = await setup();
+    await home.write("h.md", note(["health"]));
+    await world.settle();
+    await work.engine!.setBlockList([P, "health"]);
+    home.settings = { version: 1, trackedTags: [P, "health"] };
+    await home.engine!.reloadSettings();
+    await world.settle();
+    assert.deepEqual(home.engine!.status().trackedTags, [P, "health"]);
+    assert.equal(work.engine!.status().blockedCount, 1, "home's manifest lists the note");
+    home.settings = { version: 99, trackedTags: [P] };
+    await home.engine!.reloadSettings();
+    assert.equal(home.engine!.status().settingsReadOnly, true);
+    assert.ok(home.notices.some((n) => n.includes("newer")), home.notices.join("\n"));
+  });
+});
+
 describe("safety", () => {
   test("FR-13 a restart without the plugin keeps Sync paused", async () => {
     const { world, home, work } = await setup();
