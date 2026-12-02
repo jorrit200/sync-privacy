@@ -9,7 +9,7 @@
 
 import { LOCAL_MIGRATIONS, SYNCED_MIGRATIONS } from "./migrations/index.ts";
 import { runMigrations, versionOf } from "./migrations/migration.ts";
-import { normalizeTags } from "./tags.ts";
+import { normalizeTags } from "./features/tag-blocking/tags.ts";
 
 // ---- Synced settings (data.json) ----
 

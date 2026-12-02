@@ -7,10 +7,10 @@
  * against the real app and against the test fakes alike.
  */
 
-import { type Entries, entriesFromJSON, entriesToJSON, parse, serialize } from "./manifest.ts";
+import { type Entries, entriesFromJSON, entriesToJSON, parse, serialize } from "./features/tag-blocking/manifest.ts";
 import { LOCAL_KEYS, type LocalStore, SyncedSettingsStore, migrateLocal, readLocal } from "./settings.ts";
 import { SyncHooks, type SyncLike } from "./sync/hooks.ts";
-import { carries, normalizeTags, tagsOf, trackedTagsOf, type MetadataLike } from "./tags.ts";
+import { carries, normalizeTags, tagsOf, trackedTagsOf, type MetadataLike } from "./features/tag-blocking/tags.ts";
 
 export const MANIFEST_DIR = "sync-privacy";
 const PENDING_MAX_MS = 2000;

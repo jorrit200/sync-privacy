@@ -5,7 +5,7 @@
 
 import { World, note, tick } from "../test/harness.ts";
 import { SyncPrivacy } from "../src/engine.ts";
-import { encodePath, serialize, type Entries } from "../src/manifest.ts";
+import { encodePath, serialize, type Entries } from "../src/features/tag-blocking/manifest.ts";
 
 const json = process.argv.includes("--json");
 const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
