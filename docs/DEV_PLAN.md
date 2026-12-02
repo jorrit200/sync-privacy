@@ -45,7 +45,7 @@ The hooks also replace instance properties and restore saved originals on unload
 ## Steps
 
 1. [x] `around` with tests.
-2. [ ] `SyncHooks` with tests against the fake Sync.
+2. [x] `SyncHooks` with tests against the fake Sync.
 3. [ ] Move the engine onto `SyncHooks`, keeping all requirement tests green.
 4. [ ] Split tag blocking out of the engine into `src/features/tag-blocking/`, with `manifest.ts` and `tags.ts`.
 5. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
