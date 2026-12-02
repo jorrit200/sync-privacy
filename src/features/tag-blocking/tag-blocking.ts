@@ -1,0 +1,590 @@
+/**
+ * Tag-based blocking: keeps this device's manifest current and, when the
+ * device has a block list, keeps blocked notes from being downloaded, through
+ * the Sync hooks. Never deletes a blocked note remotely: every change to the
+ * blocked set goes through `SyncHooks.refilter`.
+ */
+
+import { LOCAL_KEYS, type LocalSettings, type LocalStore } from "../../settings.ts";
+import type { SyncFeature, SyncHooks, SyncLike } from "../../sync/hooks.ts";
+import { type Entries, entriesFromJSON, entriesToJSON, parse, serialize } from "./manifest.ts";
+import { carries, normalizeTags, tagsOf, trackedTagsOf, type MetadataLike } from "./tags.ts";
+
+export const MANIFEST_DIR = "sync-privacy";
+const PENDING_MAX_MS = 2000;
+
+// ---- The parts of Obsidian tag blocking uses ----
+
+interface FileLike {
+  path: string;
+}
+type EventRef = unknown;
+interface Evented {
+  on(name: string, cb: (...args: never[]) => unknown): EventRef;
+  offref(ref: EventRef): void;
+}
+export interface TagBlockingApp extends LocalStore {
+  vault: Evented & {
+    getMarkdownFiles(): FileLike[];
+    getAbstractFileByPath(path: string): FileLike | null;
+    create(path: string, data: string): Promise<unknown>;
+    modify(file: FileLike, data: string): Promise<void>;
+    delete(file: FileLike, force?: boolean): Promise<void>;
+    createFolder(path: string): Promise<unknown>;
+    adapter: {
+      read(path: string): Promise<string>;
+      exists(path: string): Promise<boolean>;
+      list(path: string): Promise<{ files: string[]; folders: string[] }>;
+    };
+  };
+  metadataCache: Evented & { getFileCache(file: FileLike): MetadataLike | null };
+}
+
+/** What tag blocking gets from the plugin core. */
+export interface TagBlockingContext {
+  app: TagBlockingApp;
+  hooks: SyncHooks;
+  /** Hash of a file's current content, as Sync computes it, or null if unreadable. */
+  hashFile: (path: string) => Promise<string | null>;
+  /** Delay before writing the manifest after a change. */
+  debounceMs: number;
+  /** The tracked tags, from the synced settings. */
+  trackedTags: () => string[];
+  /** Something the status shows may have changed. */
+  changed: () => void;
+}
+
+const sameSet = (a: Set<string>, b: Set<string>) => a.size === b.size && [...a].every((x) => b.has(x));
+const isMarkdown = (path: string) => path.toLowerCase().endsWith(".md");
+const isManifest = (path: string) => path.startsWith(MANIFEST_DIR + "/");
+
+export class TagBlocking implements SyncFeature {
+  private app: TagBlockingApp;
+  private hooks: SyncHooks;
+  private hashFile: (path: string) => Promise<string | null>;
+  private debounceMs: number;
+  private trackedTags: () => string[];
+  private changed: () => void;
+
+  private deviceId = "";
+  private _blockList: string[] = [];
+  private _protectLocal = true;
+
+  /** This device's notes carrying tracked tags: path -> tracked tags. */
+  private own = new Map<string, Set<string>>();
+  private ownText: string | null = null;
+  /** serverFiles entry of the own manifest when it was last written. */
+  private ownServerRef: unknown = undefined;
+  private manifestDirty = false;
+  /** Other devices' manifests (last readable contents): manifest path -> entries. */
+  private others = new Map<string, Entries>();
+  /** serverFiles entries of manifests last seen, to notice downloads. */
+  private seenManifests = new Map<string, unknown>();
+  private _manifestUpdated: number | null = null;
+
+  /** Notes that newly carry a tracked tag, held back until the own manifest is uploaded. */
+  private held = new Set<string>();
+  /** Modified markdown files whose metadata hasn't been evaluated yet: path -> since. */
+  private pending = new Map<string, number>();
+  /** Own tagged notes deleted here, kept unblocked until Sync has pushed the deletion. */
+  private releasing = new Set<string>();
+  private blocked = new Set<string>();
+
+  private refs: { source: Evented; ref: EventRef }[] = [];
+  private timers = new Set<ReturnType<typeof setTimeout>>();
+  private writeTimer: ReturnType<typeof setTimeout> | null = null;
+  private removing = false;
+  private removeAgain = false;
+
+  constructor(ctx: TagBlockingContext) {
+    this.app = ctx.app;
+    this.hooks = ctx.hooks;
+    this.hashFile = ctx.hashFile;
+    this.debounceMs = ctx.debounceMs;
+    this.trackedTags = ctx.trackedTags;
+    this.changed = ctx.changed;
+  }
+
+  get manifestPath(): string {
+    return `${MANIFEST_DIR}/${this.deviceId}.md`;
+  }
+
+  get blockList(): readonly string[] {
+    return this._blockList;
+  }
+
+  get protectLocal(): boolean {
+    return this._protectLocal;
+  }
+
+  /** When this device last read or wrote a manifest (ms since epoch), or null. */
+  get manifestUpdated(): number | null {
+    return this._manifestUpdated;
+  }
+
+  get blockedCount(): number {
+    return this.blocked.size;
+  }
+
+  /** Blocked notes that are still present on this device, sorted. */
+  existingCopies(): string[] {
+    return [...this.blocked].filter((p) => this.app.vault.getAbstractFileByPath(p)).sort();
+  }
+
+  /** Sync, once found with the expected shape. */
+  private get sync(): SyncLike | null {
+    return this.hooks.sync;
+  }
+
+  private get hooked(): boolean {
+    return this.hooks.hooked;
+  }
+
+  private get active(): boolean {
+    return this.hooked && this._blockList.length > 0;
+  }
+
+  // ---- lifecycle ----
+
+  /** Takes the per-device settings, creating the device id on first use. */
+  load(local: LocalSettings): void {
+    let id = local.deviceId;
+    if (!id) {
+      const b = crypto.getRandomValues(new Uint8Array(6));
+      id = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
+      this.app.saveLocalStorage(LOCAL_KEYS.deviceId, id);
+    }
+    this.deviceId = id;
+    this._blockList = local.blockList;
+    this._protectLocal = local.protectLocal;
+    for (const [p, e] of Object.entries(local.manifests)) this.others.set(p, entriesFromJSON(e));
+  }
+
+  /** Starts once the hooks are installed: watches the vault, builds the own manifest and reads the others. */
+  async start(): Promise<void> {
+    this.registerEvents();
+
+    this.rebuildOwn();
+    try {
+      this.ownText = await this.app.vault.adapter.read(this.manifestPath);
+    } catch {
+      this.ownText = null;
+    }
+    this.scheduleWrite();
+    await this.loadOthers();
+    this.refilter();
+  }
+
+  /** Stops watching the vault and cancels pending work. */
+  teardown(): void {
+    for (const { source, ref } of this.refs) source.offref(ref);
+    this.refs = [];
+    for (const t of this.timers) clearTimeout(t);
+    this.timers.clear();
+    if (this.writeTimer) clearTimeout(this.writeTimer);
+    this.writeTimer = null;
+  }
+
+  needsFailClosed(): boolean {
+    return this._blockList.length > 0;
+  }
+
+  /** The plugin is being disabled: nothing stays blocked, held or pending. */
+  release(): void {
+    this.blocked = new Set();
+    this.held.clear();
+    this.pending.clear();
+    this.releasing.clear();
+  }
+
+  // ---- settings ----
+
+  /** Sets and stores the block list. The caller refilters once hooked. */
+  setBlockList(tags: string[]): void {
+    this._blockList = normalizeTags(tags);
+    this.app.saveLocalStorage(LOCAL_KEYS.blockList, this._blockList);
+  }
+
+  /** Sets and stores whether local edits are protected. The caller refilters once hooked. */
+  setProtectLocal(protect: boolean): void {
+    this._protectLocal = protect;
+    this.app.saveLocalStorage(LOCAL_KEYS.protectLocal, protect);
+  }
+
+  /** The tracked tags changed: rebuilds the own manifest and the blocked set. */
+  trackedTagsChanged(): void {
+    this.rebuildOwn();
+    this.scheduleWrite();
+    this.refilter();
+  }
+
+  /** Deletes local copies of blocked notes. Sync doesn't propagate these deletions. */
+  async removeExistingCopies(): Promise<string[]> {
+    if (!this.hooked) return [];
+    const removed: string[] = [];
+    for (const p of this.existingCopies()) {
+      const f = this.app.vault.getAbstractFileByPath(p);
+      if (!f || !this.blocked.has(p)) continue;
+      await this.app.vault.delete(f, true);
+      removed.push(p);
+    }
+    return removed;
+  }
+
+  // ---- local state ----
+
+  private saveOthers(): void {
+    const o: Record<string, unknown> = {};
+    for (const [p, e] of this.others) o[p] = entriesToJSON(e);
+    this.app.saveLocalStorage(LOCAL_KEYS.manifests, o);
+  }
+
+  // ---- Sync ----
+
+  /** The filter: false for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. */
+  allow(path: string): boolean | undefined {
+    if (isManifest(path)) return undefined;
+    if (this.blocked.has(path)) return false;
+    if ((this.held.has(path) || this.pending.has(path)) && !this.hasPendingDownload(path)) return false;
+    return undefined;
+  }
+
+  private hasPendingDownload(path: string): boolean {
+    return this.sync!.newServerFiles.some((f) => f.path === path);
+  }
+
+  async beforeStep(): Promise<void> {
+    const sync = this.sync!;
+    // FR-8: manifests first, otherwise in Sync's order.
+    const q = sync.newServerFiles;
+    if (q.some((f, i) => i > 0 && isManifest(f.path))) {
+      const sorted = [...q.filter((f) => isManifest(f.path)), ...q.filter((f) => !isManifest(f.path))];
+      q.splice(0, q.length, ...sorted);
+    }
+    // Held and pending decisions depend on the queue, so never cache them.
+    const cache = sync.filter.filterCache;
+    for (const p of this.held) delete cache[p];
+    for (const p of this.pending.keys()) delete cache[p];
+    this.expirePending();
+    this.releaseHolds();
+  }
+
+  /** Returns true when it changed what Sync should do next. */
+  async afterStep(): Promise<boolean> {
+    const sync = this.sync!;
+    let changed = false;
+    for (const [path, f] of Object.entries(sync.serverFiles)) {
+      if (!isManifest(path) || path === this.manifestPath) continue;
+      if (this.seenManifests.get(path) === f) continue;
+      this.seenManifests.set(path, f);
+      changed = (await this.readOther(path)) || changed;
+    }
+    for (const p of [...this.releasing]) {
+      const f = sync.serverFiles[p];
+      if (!f || f.deleted) {
+        this.releasing.delete(p);
+        changed = true;
+      }
+    }
+    const released = this.releaseHolds();
+    // Uploads and downloads change which own notes are exempt, so check every step.
+    const requeued = changed || !sameSet(this.blocked, this.computeBlocked()) ? this.refilter() : false;
+    return requeued || released;
+  }
+
+  /** Recomputes the blocked set through changeFilter. Returns true when files were re-queued. */
+  refilter(): boolean {
+    if (!this.hooked) return false;
+    const requeued = this.hooks.refilter(() => {
+      this.blocked = this.computeBlocked();
+    });
+    this.changed();
+    void this.removeUnprotected();
+    return requeued;
+  }
+
+  /**
+   * Unprotected (FR-18): removes blocked notes present here, but only when their
+   * content is on the server. Blocked paths are filtered out, so Sync keeps the
+   * deletion local.
+   */
+  private async removeUnprotected(): Promise<void> {
+    if (this.protectLocal || !this.active) return;
+    if (this.removing) {
+      this.removeAgain = true;
+      return;
+    }
+    this.removing = true;
+    try {
+      do {
+        this.removeAgain = false;
+        for (const p of [...this.blocked]) {
+          if (this.protectLocal || !this.active) return;
+          if (!this.app.vault.getAbstractFileByPath(p) || this.pending.has(p) || this.held.has(p)) continue;
+          const hash = await this.hashFile(p);
+          const f = this.app.vault.getAbstractFileByPath(p);
+          // Re-check after the await: a change since then makes the file pending.
+          if (!hash || !f || !this.blocked.has(p) || this.pending.has(p) || this.held.has(p)) continue;
+          const server = this.sync!.serverFiles[p];
+          const synced = this.sync!.localFiles[p]?.synchash;
+          if (!((server && !server.deleted && server.hash === hash) || (synced && synced === hash))) continue;
+          await this.app.vault.delete(f, true);
+        }
+      } while (this.removeAgain);
+    } finally {
+      this.removing = false;
+    }
+  }
+
+  private computeBlocked(): Set<string> {
+    const out = new Set<string>();
+    if (!this.blockList.length) return out;
+    const matches = (tag: string) => this.blockList.some((b) => carries(tag, b));
+    for (const [mpath, entries] of this.others) {
+      if (mpath === this.manifestPath) continue;
+      for (const [tag, paths] of entries) if (matches(tag)) for (const p of paths) out.add(p);
+    }
+    // Notes written here sync normally: tagged in this device's own copy, and not
+    // on the server yet or last uploaded from here. A tagged copy downloaded from
+    // elsewhere (e.g. while the plugin was disabled) stays blocked. Unprotected
+    // (FR-18), a note written here is exempt only until the server has its
+    // latest version; Sync clears localFiles' hash when a file changes.
+    const server = this.sync?.serverFiles ?? {};
+    const local = this.sync?.localFiles ?? {};
+    const me = this.sync?.deviceName;
+    for (const [p, tags] of this.own) {
+      if (!out.has(p) || ![...tags].some(matches)) continue;
+      const f = server[p];
+      const writtenHere = !f || f.deleted || (me && f.device === me);
+      if (!writtenHere) continue;
+      const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p].hash === f.hash;
+      if (this.protectLocal || !uploaded) out.delete(p);
+    }
+    for (const p of this.releasing) out.delete(p);
+    for (const p of out) if (isManifest(p)) out.delete(p);
+    return out;
+  }
+
+  // ---- other devices' manifests ----
+
+  private async loadOthers(): Promise<void> {
+    const a = this.app.vault.adapter;
+    let files: string[] = [];
+    try {
+      if (await a.exists(MANIFEST_DIR)) files = (await a.list(MANIFEST_DIR)).files;
+    } catch {
+      files = [];
+    }
+    for (const p of files) if (p !== this.manifestPath && isMarkdown(p)) await this.readOther(p);
+    for (const [p, f] of Object.entries(this.sync!.serverFiles)) if (isManifest(p)) this.seenManifests.set(p, f);
+  }
+
+  /** Reads one other device's manifest from disk. Returns true when its entries changed. */
+  private async readOther(path: string): Promise<boolean> {
+    if (path === this.manifestPath || !isMarkdown(path)) return false;
+    let text: string | null = null;
+    try {
+      if (await this.app.vault.adapter.exists(path)) text = await this.app.vault.adapter.read(path);
+    } catch {
+      text = null;
+    }
+    const server = this.sync!.serverFiles[path];
+    if (text === null) {
+      // Gone locally and remotely: a retired device. Gone only locally: keep it.
+      if ((!server || server.deleted) && this.others.delete(path)) {
+        this.saveOthers();
+        return true;
+      }
+      return false;
+    }
+    const entries = parse(text);
+    if (!entries) return false; // FR-5: keep the last readable contents
+    const prev: Entries = this.others.get(path) ?? new Map<string, Set<string>>();
+    const before = JSON.stringify(entriesToJSON(prev));
+    this.others.set(path, entries);
+    this._manifestUpdated = Date.now();
+    this.changed();
+    if (JSON.stringify(entriesToJSON(entries)) === before) return false;
+    this.saveOthers();
+    return true;
+  }
+
+  // ---- this device's manifest ----
+
+  private registerEvents(): void {
+    const { vault, metadataCache } = this.app;
+    const on = (source: Evented, name: string, cb: (...args: never[]) => unknown) =>
+      this.refs.push({ source, ref: source.on(name, cb) });
+    const touched = (f: FileLike) => {
+      this.changed();
+      if (isManifest(f.path)) return this.onManifestTouched(f.path);
+      if (!isMarkdown(f.path)) return;
+      this.pending.set(f.path, Date.now());
+      delete this.sync!.filter.filterCache[f.path];
+      const t = setTimeout(() => {
+        this.timers.delete(t);
+        this.expirePending();
+      }, PENDING_MAX_MS + 10);
+      this.timers.add(t);
+    };
+    on(vault, "create", touched);
+    on(vault, "modify", touched);
+    on(vault, "delete", (f: FileLike) => {
+      this.changed();
+      if (isManifest(f.path)) return this.onManifestTouched(f.path);
+      this.pending.delete(f.path);
+      this.forget(f.path);
+    });
+    on(vault, "rename", (f: FileLike, oldPath: string) => {
+      this.changed();
+      this.pending.delete(oldPath);
+      const tags = this.own.get(oldPath);
+      this.forget(oldPath);
+      if (isMarkdown(f.path) && !isManifest(f.path) && tags && !this.app.metadataCache.getFileCache(f)) {
+        // The cache may not have moved yet; a rename doesn't change the content, so carry the tags over.
+        this.own.set(f.path, new Set(tags));
+        this.hold(f.path);
+        this.scheduleWrite();
+        this.refilter();
+      } else this.evaluate(f);
+    });
+    on(metadataCache, "changed", (f: FileLike) => this.evaluate(f));
+  }
+
+  private onManifestTouched(path: string): void {
+    if (path === this.manifestPath) {
+      // Someone else wrote our manifest (or it was deleted): rewrite it from our state.
+      void this.app.vault.adapter
+        .read(path)
+        .catch(() => null)
+        .then((t) => {
+          if (t !== this.expectedOwnText()) {
+            this.ownText = t;
+            this.scheduleWrite();
+          }
+        });
+      return;
+    }
+    void this.readOther(path).then((changed) => changed && this.refilter() && void this.sync?.requestSync());
+  }
+
+  private rebuildOwn(): void {
+    const tracked = this.trackedTags();
+    const next = new Map<string, Set<string>>();
+    for (const f of this.app.vault.getMarkdownFiles()) {
+      if (isManifest(f.path)) continue;
+      const cache = this.app.metadataCache.getFileCache(f);
+      const tags = cache ? trackedTagsOf(tagsOf(cache), tracked) : [...(this.own.get(f.path) ?? [])].filter((t) => tracked.includes(t));
+      if (tags.length) next.set(f.path, new Set(tags));
+    }
+    const prevText = this.ownText ? parse(this.ownText) : null;
+    for (const [p, tags] of next) {
+      const listed = new Set<string>();
+      if (prevText) for (const [t, paths] of prevText) if (paths.has(p)) listed.add(t);
+      const prev = this.hooked && this.own.size ? this.own.get(p) : listed.size ? listed : this.own.get(p);
+      if ([...tags].some((t) => !prev?.has(t))) this.hold(p);
+    }
+    this.own = next;
+  }
+
+  /** Re-reads one note's tracked tags from the metadata cache. */
+  private evaluate(f: FileLike): void {
+    if (!this.hooked || isManifest(f.path) || !isMarkdown(f.path)) return;
+    const wasPending = this.pending.delete(f.path);
+    const cache = this.app.metadataCache.getFileCache(f);
+    if (!cache) return; // no evidence: keep the previous entry
+    const tags = trackedTagsOf(tagsOf(cache), this.trackedTags());
+    const prev = this.own.get(f.path);
+    const same = (prev?.size ?? 0) === tags.length && tags.every((t) => prev!.has(t));
+    if (wasPending) delete this.sync!.filter.filterCache[f.path];
+    if (same) return;
+    if (tags.some((t) => !prev?.has(t))) this.hold(f.path);
+    if (tags.length) this.own.set(f.path, new Set(tags));
+    else this.own.delete(f.path);
+    this.scheduleWrite();
+    this.refilter();
+  }
+
+  /** A note left this path (deleted or renamed away). */
+  private forget(path: string): void {
+    const tags = this.own.get(path);
+    if (!tags) return;
+    this.own.delete(path);
+    this.held.delete(path);
+    // A note written here that is deleted here stays allowed until Sync has pushed the
+    // deletion. A blocked copy is never released: Sync doesn't push its deletion.
+    const exempt = !this.blocked.has(path);
+    if (exempt && this.blockList.length && [...tags].some((t) => this.blockList.some((b) => carries(t, b)))) this.releasing.add(path);
+    this.scheduleWrite();
+    this.refilter();
+  }
+
+  private hold(path: string): void {
+    this.held.add(path);
+    this.manifestDirty = true;
+    if (this.sync) delete this.sync.filter.filterCache[path];
+  }
+
+  private expirePending(): void {
+    const now = Date.now();
+    for (const [p, since] of this.pending) {
+      if (now - since < PENDING_MAX_MS) continue;
+      const f = this.app.vault.getAbstractFileByPath(p);
+      if (f) this.evaluate(f);
+      this.pending.delete(p);
+      if (this.sync) delete this.sync.filter.filterCache[p];
+    }
+  }
+
+  /** Releases holds once Sync has uploaded the manifest that lists them. */
+  private releaseHolds(): boolean {
+    if (!this.held.size || this.manifestDirty || this.writeTimer) return false;
+    const sync = this.sync!;
+    const m = this.manifestPath;
+    const server = sync.serverFiles[m];
+    const local = sync.localFiles[m];
+    if (!server || server.deleted || server === this.ownServerRef || !local?.hash || local.hash !== server.hash) return false;
+    // Holds only ever kept local changes back, so nothing needs re-queueing.
+    for (const p of this.held) delete sync.filter.filterCache[p];
+    this.held.clear();
+    return true;
+  }
+
+  private expectedOwnText(): string {
+    const byTag: Entries = new Map();
+    for (const [p, tags] of this.own)
+      for (const t of tags) {
+        if (!byTag.has(t)) byTag.set(t, new Set());
+        byTag.get(t)!.add(p);
+      }
+    return serialize(byTag, this.sync?.deviceName || this.deviceId);
+  }
+
+  private scheduleWrite(): void {
+    if (this.writeTimer) clearTimeout(this.writeTimer);
+    this.manifestDirty = true;
+    this.writeTimer = setTimeout(() => {
+      this.writeTimer = null;
+      void this.writeOwn();
+    }, this.debounceMs);
+  }
+
+  private async writeOwn(): Promise<void> {
+    if (!this.hooked) return;
+    const text = this.expectedOwnText();
+    const path = this.manifestPath;
+    const vault = this.app.vault;
+    if (text !== this.ownText) {
+      if (!(await vault.adapter.exists(MANIFEST_DIR))) await vault.createFolder(MANIFEST_DIR).catch(() => {});
+      this.ownServerRef = this.sync!.serverFiles[path];
+      this.ownText = text;
+      const f = vault.getAbstractFileByPath(path);
+      if (f) await vault.modify(f, text);
+      else await vault.create(path, text);
+      this._manifestUpdated = Date.now();
+      this.changed();
+    }
+    if (!this.writeTimer) this.manifestDirty = false;
+    void this.sync?.requestSync();
+  }
+}

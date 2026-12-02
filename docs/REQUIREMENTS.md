@@ -51,6 +51,15 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 - **FR-15 Clean disable.** Disabling sync-privacy on a blocking device, or emptying its block list, lets Sync download the previously blocked notes (FR-10), after which Sync runs without sync-privacy.
 - **FR-16 Compatibility check.** At load, sync-privacy checks that the Sync internals it hooks have the shape it expects. If they don't, it installs no hooks, keeps Sync paused on a blocking device, and shows a notice naming what is missing.
 
+### Settings
+
+- **FR-19 Versioned settings.** The synced plugin settings and the per-device settings each carry a version.
+  - Settings saved by an older version of sync-privacy are migrated when loaded and keep their meaning.
+  - Synced settings from a newer version are read as far as they are understood and never overwritten. The user is told, and can't change them until sync-privacy is updated.
+  - Per-device settings from a newer version are not trusted: as in FR-16, no hooks are installed, Sync stays paused, and the user is told why.
+  - Saving the synced settings changes only the settings changed on this device. Settings changed on another device since, and settings this version doesn't know, are kept.
+  - Synced settings that change on disk, for example brought by Sync, apply without a restart.
+
 ### Status
 
 - **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, whether local edits are protected (FR-18), and when this device last read or wrote a manifest.
