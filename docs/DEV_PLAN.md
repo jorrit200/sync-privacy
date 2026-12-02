@@ -52,5 +52,5 @@ Done when:
 4. [x] Settings: version status and resume button.
 5. [x] Confirmation modal for the protect switch.
 6. [x] Real-Sync tests for both.
-7. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
+7. [x] Verify: tests, randomised runs, real-Sync tests, measurements.
 8. [ ] Docs, remove plan.
