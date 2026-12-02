@@ -35,6 +35,7 @@ Deleting a blocked path locally is safe: Sync's filter rejects the path, so the 
 
 - **The button** removes every blocked note present on the device, including edits made here that never reached the server.
 - **Unprotected**, blocked notes present on the device are removed automatically: at start, when the setting is switched off, and whenever the blocked set changes, one pass at a time. A note is removed only when its content is on the server: its SHA-256 (the hash Sync uses) equals `serverFiles[path].hash` or `localFiles[path].synchash`, the content last exchanged with the server. Notes that are pending or held are skipped, and every check is repeated after hashing, since the file may have changed meanwhile. A copy with edits the server never got stays and is listed for the button.
+- **Switching protection off asks first** (see Settings tab). The count it shows comes from `removableIfUnprotected()`: the blocked set computed as if unprotected, present here, neither held nor pending, content on the server. It uses the same server check as the removal pass, so the count matches what is removed.
 
 ## Hooks
 
@@ -45,7 +46,7 @@ Deleting a blocked path locally is safe: Sync's filter rejects the path, so the 
 | `filter._allowSyncFile` | Asks each feature's `allow(path, folder)`: `false` blocks the path, `undefined` has no opinion. Any `false` wins; otherwise Sync's own filter decides. | False for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. |
 | `_sync` (one Sync step) | Runs each feature's `beforeStep()`, the step, then each `afterStep()`. Sync runs another step when its own step or any `afterStep()` asks. | Before: moves queued manifest downloads to the front, drops cached filter results for held and pending paths, releases holds. After: re-reads manifests whose server record changed, recomputes the blocked set, re-filters if it changed. |
 | `saveData` | While any feature's `needsFailClosed()` is true, the saved `pause` is always true. | Needs fail-closed while the block list is set. |
-| `setPause` | Records the user's own pause choice in local storage. | |
+| `setPause` | Records the user's own pause choice in local storage. While the version guard holds, a resume is refused: Sync stays paused. | |
 
 A feature also gives `release()`, called inside the final `changeFilter` when the plugin is disabled, to drop everything it blocks. The hooks also own finding Sync, the shape check, waiting for `dataLoaded`, and pausing and resuming Sync (see Fail closed).
 
@@ -65,18 +66,25 @@ The filter path allocates nothing: the hooks walk the features that have an `all
 - **Startup**: while blocking is active, Sync's saved state always says paused. On startup Sync (a core plugin) therefore stays paused until sync-privacy has loaded, waited for Sync to load its saved state (`dataLoaded`), installed its hooks and read the manifests. Only then does it resume Sync, unless the user had paused it. If the plugin is missing or crashed, Sync simply stays paused.
 - **Unexpected internals**: if any hooked internal is missing or has the wrong type, no hooks are installed and a blocking device keeps Sync paused. The notice names what is missing.
 - **Per-device settings from a newer version**: no hooks are installed and Sync is paused, whether or not the device blocks (see Settings).
+- **Version guard**: `VERIFIED_OBSIDIAN` in `src/sync/hooks.ts` lists the Obsidian versions sync-privacy was verified on. The shape check can't see changes in Sync's behaviour, such as the order of a step or which deletions it pushes. The guard holds while the hooks are installed, the running version (`apiVersion`, through the host's `appVersion`) is neither verified nor accepted on this device, and a feature needs fail-closed (a blocking device).
+  - While it holds, `resume()` leaves Sync paused, and the `setPause` patch turns a user's resume (Sync's button, menu or CLI) into a recorded choice plus a notice. The hooks and features run as usual, so status, manifests and settings work.
+  - It is one predicate, re-applied (`applyVersionGuard()`) after the block list changes: setting a block list on an unverified version pauses Sync right away, emptying it resumes Sync with the user's choice.
+  - **Resume Sync on this version** adds the version to the accepted list in local storage and resumes Sync with the user's own pause choice.
+  - A device that blocks nothing gets a notice once per version, remembered in local storage.
+  - Disabling the plugin while held restores the user's pause choice, so Sync catches up as on any disable.
 - **Unload**: when a plugin is disabled or uninstalled, Obsidian removes it from `enabledPlugins` before unloading it, but not on reload or quit. On a disable, sync-privacy re-allows everything through `changeFilter`, so Sync downloads the blocked notes, and saves the real pause state. On any other unload it pauses Sync in memory before removing its hooks.
 
 ## Settings
 
 - **Synced**, in the plugin's `data.json`: the tracked tags.
-- **Local storage** (per vault and device): the block list, whether local edits are protected, the device id, the user's pause choice and the last readable manifests.
+- **Local storage** (per vault and device): the block list, whether local edits are protected, the device id, the user's pause choice, the last readable manifests, the Obsidian versions accepted here, and the last unverified version a non-blocking device warned about.
 
 `src/settings.ts` owns both shapes, their defaults and their versions.
 
 ### Versions and migrations
 
 - **Both stores carry a version**: `version` in `data.json`, `sync-privacy:version` in local storage. Missing means version 0, the first, unversioned shape.
+- **New keys** with a default for "missing" don't change the shape of what is stored, so they need no migration: an older version ignores them. The version keys (`acceptedVersions`, `versionWarned`) were added this way.
 - **Migrations:** one file per migration in `src/migrations/`, each `{to, description, migrate}`, with its own test in `test/migrations/`. `src/migrations/index.ts` lists them in order, and the current version is the number of migrations. A migration keeps the meaning of the settings and the keys it doesn't know.
 - **Load:** migrate what was stored, then fill in defaults for missing keys. Unknown keys are kept. Migrating first means a migration sees exactly what was stored, not defaults of a later shape.
   - Loading `data.json` never writes it. Its migrations run again on every load until the next save writes the current version, so an update doesn't make every device rewrite the file and sync it to the others.
@@ -92,6 +100,7 @@ The filter path allocates nothing: the hooks walk the features that have an `all
 The settings tab (`src/settings-tab.ts`) uses Obsidian's declarative settings API (`getSettingDefinitions()`, 1.13+), so its settings appear in the settings search:
 
 - **Protect locally edited files** is a `toggle` control. The tab's `getControlValue`/`setControlValue` map it to the engine, since the value is in local storage, not `data.json`.
+  - Switching it off opens `ConfirmUnprotectModal` (`src/confirm-unprotect-modal.ts`), an Obsidian `ConfirmationModal` modelled on Templater's `ConfirmDangerousSettingModal`. It says how many notes are removed right away, and what happens to notes written later. **Remove them** applies it; **Cancel** leaves it on. The tab calls `update()` right after opening the modal, so the toggle shows on until confirmed, and again after confirming. Switching it on needs no confirmation.
 - **Tracked tags and the block list** are `render` rows: a text field and an **Apply** button. A text being typed is kept on the tab, not only in the DOM, so a re-render doesn't lose it.
   - Each row also subscribes to status: while its settings come from a newer version, its field and button are disabled and the reason shows under it. The protect toggle shows a notice instead of changing.
 - **Status rows update live.** The engine's `onChange(listener)` calls its listeners when `status()` changes, at most once per 500 ms. Each status row subscribes in its `render` callback, updates its own DOM in place, and returns the unsubscribe as the row's cleanup. Obsidian runs that cleanup when the row is re-rendered, the tab is switched or the settings are closed. The tab never calls `update()` for status, because that re-renders every `render` row, including a text field being typed in.
@@ -103,7 +112,7 @@ Tracked tags and the block list apply on a button, not per keystroke: an interme
 
 - `test/sync/` tests `around` (stacking, removal in every order) and `SyncHooks` against the fake Sync, including another plugin's patches made after ours that must keep working when sync-privacy unloads.
 - `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. Like the real client, it records `synchash` on upload and download and keeps its local file records across restarts. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
-- `test/requirements.test.ts` covers FR-1 to FR-19 with several fake devices sharing one fake server.
+- `test/requirements.test.ts` covers FR-1 to FR-20 with several fake devices sharing one fake server. Each device's host reports an Obsidian version, so the version guard is tested without importing `obsidian`.
 - `test/settings.test.ts` covers loading, saving and versions of both stores; `test/migrations/` has one test per migration.
-- `scripts/fuzz.ts` (`npm run fuzz`) runs random operations across three fake devices and checks the safety invariants after every step: no note is ever deleted on the server, no tagged version reaches the blocking device, and nothing written on the blocking device is lost.
-- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault. It also checks settings saves, external changes and newer settings through the real `loadData`/`saveData`.
+- `scripts/fuzz.ts` (`npm run fuzz`) runs random operations across three fake devices and checks the safety invariants after every step: no note is ever deleted on the server, no tagged version reaches the blocking device, and nothing written on the blocking device is lost. The general run also restarts the blocking device on unverified versions, tries Sync's own resume while held, and accepts versions; it reports how many steps the guard held Sync.
+- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault. It also checks settings saves, external changes and newer settings through the real `loadData`/`saveData`. The version guard is tested by replacing the running engine with one whose host reports an unverified version, then resuming through the settings tab; the protect confirmation by driving the toggle and the modal in the settings tab, which may open in a window of its own.

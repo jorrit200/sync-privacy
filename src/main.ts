@@ -1,4 +1,4 @@
-import { Notice, Plugin } from "obsidian";
+import { Notice, Plugin, apiVersion } from "obsidian";
 import { type AppLike, SyncPrivacy } from "./engine.ts";
 import { SyncPrivacySettingTab } from "./settings-tab.ts";
 
@@ -12,6 +12,7 @@ export default class SyncPrivacyPlugin extends Plugin {
       saveSettings: (data) => this.saveData(data),
       // The engine only notifies about failures: keep them until clicked.
       notify: (m) => new Notice(m, 0),
+      appVersion: apiVersion,
       hashFile: (p) => this.hashFile(p),
     });
     this.addSettingTab(new SyncPrivacySettingTab(this.app, this));

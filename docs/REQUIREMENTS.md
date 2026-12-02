@@ -42,7 +42,7 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
   - **On:** a note written here is not blocked on this device: one whose latest version is not on the server yet, or was uploaded from this device. It uploads and syncs normally.
   - **Off:** a note written here is exempt only until the server has this device's latest version of it. After that it is blocked like any other note.
   - **Off:** a blocked note present on the device is removed locally, without being deleted remotely (FR-14). A local copy whose content the server never received is never removed automatically: it stays, listed as in FR-11.
-  - Switching the setting off applies it right away.
+  - Switching the setting off applies it right away, after the user confirms. The confirmation says how many notes are removed from this device right away. Switching it on needs no confirmation.
 
 ### Safety
 
@@ -50,6 +50,11 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 - **FR-14 No remote deletion.** sync-privacy never causes Sync to delete a blocked note on the server, under any sequence of block list, tracked tag, manifest or plugin state changes.
 - **FR-15 Clean disable.** Disabling sync-privacy on a blocking device, or emptying its block list, lets Sync download the previously blocked notes (FR-10), after which Sync runs without sync-privacy.
 - **FR-16 Compatibility check.** At load, sync-privacy checks that the Sync internals it hooks have the shape it expects. If they don't, it installs no hooks, keeps Sync paused on a blocking device, and shows a notice naming what is missing.
+- **FR-20 Version guard.** sync-privacy lists the Obsidian versions it was verified on. On any other version:
+  - a blocking device installs its hooks but keeps Sync paused, and tells the user, until the user accepts the version in the settings. Resuming Sync by other means, such as Sync's own resume button, doesn't bypass it.
+  - an accepted version is kept on that device and needs no confirmation again.
+  - a device without a block list runs as usual and tells the user once per version.
+  - setting a block list on an unverified version pauses Sync right away; emptying it lets Sync run.
 
 ### Settings
 
@@ -62,7 +67,7 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 
 ### Status
 
-- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, whether local edits are protected (FR-18), and when this device last read or wrote a manifest.
+- **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, whether local edits are protected (FR-18), when this device last read or wrote a manifest, and the Obsidian version with whether it is verified, accepted or holding Sync paused (FR-20).
 
 ## Non-functional requirements
 
@@ -75,4 +80,4 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 | NFR-5 | Time from Obsidian start until Sync resumes on a blocking device | should | ≤ 2 s after layout ready | ~1 s | manual, Sync log timestamps |
 | NFR-6 | Platforms | desktop: must; mobile: should | desktop and mobile | desktop verified | manual |
 | NFR-7 | Runtime dependencies | should | none | none | `package.json` |
-| NFR-8 | Supported versions | must | current Obsidian with Sync | tested: Obsidian 1.15.1 | real-Sync tests (`npm run test:sync`) |
+| NFR-8 | Supported versions | must | current Obsidian with Sync | verified: Obsidian 1.15.1 (`VERIFIED_OBSIDIAN`, FR-20) | real-Sync tests (`npm run test:sync`) |

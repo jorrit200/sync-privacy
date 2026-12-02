@@ -31,6 +31,7 @@ function start(d: Awaited<ReturnType<typeof device>>, debounceMs?: number) {
     loadSettings: async () => ({ trackedTags: ["personal"] }),
     saveSettings: async () => {},
     notify: () => {},
+    appVersion: "1.15.1",
     hashFile: async () => null,
     debounceMs,
   });
