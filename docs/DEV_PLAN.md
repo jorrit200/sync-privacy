@@ -45,8 +45,8 @@ Done when:
 
 ## Steps
 
-1. [ ] Requirements: confirmation and version guard.
-2. [ ] Requirement tests (failing).
+1. [x] Requirements: confirmation and version guard.
+2. [x] Requirement tests (failing).
 3. [ ] Version guard in the hook layer, local storage keys, and the host's `appVersion`.
 4. [ ] Settings: version status and resume button.
 5. [ ] Confirmation modal for the protect switch.
