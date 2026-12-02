@@ -8,6 +8,7 @@ import {
   type SettingDefinitionItem,
   type TextComponent,
 } from "obsidian";
+import { ConfirmUnprotectModal } from "./confirm-unprotect-modal.ts";
 import type { Status, SyncPrivacy } from "./engine.ts";
 
 const PROTECT_LOCAL = "protectLocal";
@@ -195,9 +196,19 @@ export class SyncPrivacySettingTab extends PluginSettingTab {
       new Notice(NEWER_LOCAL);
       return;
     }
-    const protect = value === true;
-    await this.engine.setProtectLocal(protect);
-    new Notice(protect ? "Notes edited on this device stay here." : "Blocked notes are removed from this device once the server has them.");
+    if (value === true) {
+      await this.engine.setProtectLocal(true);
+      new Notice("Notes edited on this device stay here.");
+      return;
+    }
+    // Switching off removes notes right away: confirm first, and show the toggle on until then.
+    const removable = await this.engine.removableIfUnprotected();
+    new ConfirmUnprotectModal(this.app, removable.length, async () => {
+      await this.engine.setProtectLocal(false);
+      this.update();
+      new Notice("Blocked notes are removed from this device once the server has them.");
+    }).open();
+    this.update();
   }
 
   hide(): void {
