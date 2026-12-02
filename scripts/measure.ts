@@ -8,7 +8,7 @@ import { SyncPrivacy } from "../src/engine.ts";
 import { encodePath, serialize, type Entries } from "../src/manifest.ts";
 
 const json = process.argv.includes("--json");
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const results: Record<string, string> = {};
 const pathOf = (i: number) => `notes/${i % 50}/note ${i}.md`;
 
@@ -27,7 +27,7 @@ async function device(n: number, tracked: number, extra: Map<string, string> = n
 
 function start(d: Awaited<ReturnType<typeof device>>, debounceMs?: number) {
   const engine = new SyncPrivacy({
-    app: d.app as never,
+    app: d.app,
     loadSettings: async () => ({ trackedTags: ["personal"] }),
     saveSettings: async () => {},
     notify: () => {},

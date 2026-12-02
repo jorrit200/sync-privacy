@@ -8,11 +8,13 @@
  */
 
 import { type Entries, entriesFromJSON, entriesToJSON, parse, serialize } from "./manifest.ts";
+import { LOCAL_KEYS, type LocalStore, SyncedSettingsStore, migrateLocal, readLocal } from "./settings.ts";
 import { carries, normalizeTags, tagsOf, trackedTagsOf, type MetadataLike } from "./tags.ts";
 
 export const MANIFEST_DIR = "sync-privacy";
-const LS = "sync-privacy:";
 const PENDING_MAX_MS = 2000;
+/** Status listeners are called at most this often. */
+const CHANGE_INTERVAL_MS = 500;
 
 // ---- The parts of Obsidian the engine uses ----
 
@@ -21,10 +23,10 @@ interface FileLike {
 }
 type EventRef = unknown;
 interface Evented {
-  on(name: string, cb: (...args: any[]) => unknown): EventRef;
+  on(name: string, cb: (...args: never[]) => unknown): EventRef;
   offref(ref: EventRef): void;
 }
-export interface AppLike {
+export interface AppLike extends LocalStore {
   vault: Evented & {
     getMarkdownFiles(): FileLike[];
     getAbstractFileByPath(path: string): FileLike | null;
@@ -40,8 +42,6 @@ export interface AppLike {
   };
   metadataCache: Evented & { getFileCache(file: FileLike): MetadataLike | null };
   internalPlugins: { getPluginById(id: string): { enabled: boolean; instance: unknown } | null };
-  loadLocalStorage(key: string): unknown;
-  saveLocalStorage(key: string, value: unknown): void;
 }
 
 /** The Sync internals sync-privacy hooks. Checked at runtime by `checkSync`. */
@@ -53,6 +53,7 @@ interface ServerFileLike {
   folder: boolean;
   deleted: boolean;
 }
+/** Function members are properties: sync-privacy replaces some and calls the originals with Sync as `this`. */
 interface SyncLike {
   deviceName?: string;
   /** Set by Sync once it has loaded its saved state. */
@@ -61,28 +62,26 @@ interface SyncLike {
   dirty?: boolean;
   filter: {
     filterCache: Record<string, boolean>;
-    allowSyncFile(path: string, folder: boolean): boolean;
-    _allowSyncFile(path: string, folder: boolean): boolean;
+    allowSyncFile: (path: string, folder: boolean) => boolean;
+    _allowSyncFile: (path: string, folder: boolean) => boolean;
   };
   serverFiles: Record<string, ServerFileLike>;
   newServerFiles: ServerFileLike[];
   /** `hash` is cleared when the file changes; `synchash` is the content last exchanged with the server. */
   localFiles: Record<string, { hash: string; synchash?: string }>;
-  changeFilter(fn: (filter: unknown) => void): void;
-  setPause(pause: boolean): void;
-  saveData(): Promise<void>;
-  requestSync(): Promise<void>;
-  _sync(): Promise<boolean>;
-}
-
-export interface Settings {
-  trackedTags: string[];
+  changeFilter: (fn: (filter: unknown) => void) => void;
+  setPause: (pause: boolean) => void;
+  saveData: () => Promise<void>;
+  requestSync: () => Promise<void>;
+  _sync: () => Promise<boolean>;
 }
 
 export interface Host {
   app: AppLike;
-  loadSettings(): Promise<Partial<Settings> | null>;
-  saveSettings(settings: Settings): Promise<void>;
+  /** Reads the synced settings file (`data.json`) as stored. */
+  loadSettings(): Promise<unknown>;
+  /** Writes the whole synced settings file. */
+  saveSettings(data: Record<string, unknown>): Promise<void>;
   notify(message: string): void;
   /** Hash of a file's current content, as Sync computes it (SHA-256 hex of its bytes), or null if unreadable. */
   hashFile(path: string): Promise<string | null>;
@@ -93,8 +92,12 @@ export interface Host {
 export interface Status {
   /** Hooks are installed in Sync. */
   hooked: boolean;
-  /** Why hooks aren't installed, if they aren't. */
+  /** Why hooks aren't installed, if they aren't: Sync internals that are missing or unexpected. */
   problems: string[];
+  /** This device's settings come from a newer version of sync-privacy: no hooks, Sync stays paused. */
+  localSettingsNewer: boolean;
+  /** The synced settings come from a newer version of sync-privacy: they are read, never written. */
+  settingsReadOnly: boolean;
   blockList: string[];
   trackedTags: string[];
   /** Notes blocked on this device. */
@@ -111,19 +114,23 @@ export interface Status {
 /** Lists the Sync internals that are missing or not of the expected type. */
 export function checkSync(sync: unknown): string[] {
   if (!sync || typeof sync !== "object") return ["sync plugin instance"];
-  const s = sync as Record<string, any>;
   const problems: string[] = [];
-  const fn = (o: any, k: string, label = k) => typeof o?.[k] !== "function" && problems.push(label);
-  const obj = (o: any, k: string, label = k) => (typeof o?.[k] !== "object" || o[k] === null) && problems.push(label);
-  obj(s, "filter");
-  fn(s.filter, "_allowSyncFile", "filter._allowSyncFile");
-  fn(s.filter, "allowSyncFile", "filter.allowSyncFile");
-  obj(s.filter, "filterCache", "filter.filterCache");
-  if (!Array.isArray(s.newServerFiles)) problems.push("newServerFiles");
-  obj(s, "serverFiles");
-  obj(s, "localFiles");
-  if (typeof s.pause !== "boolean") problems.push("pause");
-  for (const k of ["changeFilter", "setPause", "saveData", "requestSync", "_sync"]) fn(s, k);
+  const field = (o: unknown, k: string): unknown => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined);
+  const fn = (o: unknown, k: string, label = k) => typeof field(o, k) !== "function" && problems.push(label);
+  const obj = (o: unknown, k: string, label = k) => {
+    const v = field(o, k);
+    if (typeof v !== "object" || v === null) problems.push(label);
+  };
+  const filter = field(sync, "filter");
+  obj(sync, "filter");
+  fn(filter, "_allowSyncFile", "filter._allowSyncFile");
+  fn(filter, "allowSyncFile", "filter.allowSyncFile");
+  obj(filter, "filterCache", "filter.filterCache");
+  if (!Array.isArray(field(sync, "newServerFiles"))) problems.push("newServerFiles");
+  obj(sync, "serverFiles");
+  obj(sync, "localFiles");
+  if (typeof field(sync, "pause") !== "boolean") problems.push("pause");
+  for (const k of ["changeFilter", "setPause", "saveData", "requestSync", "_sync"]) fn(sync, k);
   return problems;
 }
 
@@ -138,10 +145,14 @@ export class SyncPrivacy {
   private debounceMs: number;
 
   private deviceId = "";
-  private settings: Settings = { trackedTags: [] };
+  private settings: SyncedSettingsStore;
   private blockList: string[] = [];
   private userPaused = false;
   private protectLocal = true;
+  /** Local storage comes from a newer version: nothing is read from or written to it. */
+  private localNewer = false;
+  /** The user was told the synced settings are read-only. */
+  private toldReadOnly = false;
 
   /** This device's notes carrying tracked tags: path -> tracked tags. */
   private own = new Map<string, Set<string>>();
@@ -174,11 +185,16 @@ export class SyncPrivacy {
   private internalPause = false;
   private removing = false;
   private removeAgain = false;
+  private listeners = new Set<(status: Status) => void>();
+  private changeTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastNotified = 0;
+  private lastStatus = "";
 
   constructor(host: Host) {
     this.host = host;
     this.app = host.app;
     this.debounceMs = host.debounceMs ?? 300;
+    this.settings = new SyncedSettingsStore({ load: () => host.loadSettings(), save: (d) => host.saveSettings(d) });
   }
 
   get manifestPath(): string {
@@ -192,9 +208,26 @@ export class SyncPrivacy {
   // ---- lifecycle ----
 
   async start(): Promise<void> {
-    this.loadLocal();
-    const s = await this.host.loadSettings();
-    this.settings = { trackedTags: normalizeTags(Array.isArray(s?.trackedTags) ? s.trackedTags : []) };
+    try {
+      await this.startHooks();
+    } finally {
+      this.changed();
+    }
+  }
+
+  private async startHooks(): Promise<void> {
+    await this.settings.load();
+    this.tellReadOnly();
+    if (!this.loadLocal()) {
+      this.localNewer = true;
+      this.host.notify(
+        "sync-privacy: this device's settings were saved by a newer version of sync-privacy. " +
+          "Tag blocking is not active and Sync stays paused to keep blocked notes safe. Update sync-privacy to resume.",
+      );
+      const sync = this.app.internalPlugins.getPluginById("sync")?.instance;
+      if (sync && typeof (sync as SyncLike).setPause === "function") (sync as SyncLike).setPause(true);
+      return;
+    }
 
     const sync = this.app.internalPlugins.getPluginById("sync")?.instance ?? null;
     this.problems = checkSync(sync);
@@ -270,9 +303,11 @@ export class SyncPrivacy {
   private teardown(): void {
     const sync = this.sync;
     if (sync) {
-      if (this.originals.allow) sync.filter._allowSyncFile = this.originals.allow;
-      for (const k of ["_sync", "saveData", "setPause"] as const)
-        if (this.originals[k]) (sync as any)[k] = this.originals[k];
+      const { allow, _sync, saveData, setPause } = this.originals;
+      if (allow) sync.filter._allowSyncFile = allow;
+      if (_sync) sync._sync = _sync;
+      if (saveData) sync.saveData = saveData;
+      if (setPause) sync.setPause = setPause;
       sync.filter.filterCache = {};
     }
     this.originals = {};
@@ -282,15 +317,19 @@ export class SyncPrivacy {
     this.timers.clear();
     if (this.writeTimer) clearTimeout(this.writeTimer);
     this.writeTimer = null;
+    if (this.changeTimer) clearTimeout(this.changeTimer);
+    this.changeTimer = null;
     this.hooked = false;
   }
 
   // ---- settings ----
 
   async setBlockList(tags: string[]): Promise<void> {
+    if (this.localNewer) return;
     const wasActive = this.active;
     this.blockList = normalizeTags(tags);
-    this.app.saveLocalStorage(LS + "blockList", this.blockList);
+    this.app.saveLocalStorage(LOCAL_KEYS.blockList, this.blockList);
+    this.changed();
     if (!this.hooked) return;
     this.refilter();
     if (this.active !== wasActive) await this.persistPause();
@@ -298,20 +337,57 @@ export class SyncPrivacy {
   }
 
   async setProtectLocal(protect: boolean): Promise<void> {
+    if (this.localNewer) return;
     this.protectLocal = protect;
-    this.app.saveLocalStorage(LS + "protectLocal", protect);
+    this.app.saveLocalStorage(LOCAL_KEYS.protectLocal, protect);
+    this.changed();
     if (!this.hooked) return;
     this.refilter();
     void this.sync!.requestSync();
   }
 
   async setTrackedTags(tags: string[]): Promise<void> {
-    this.settings = { trackedTags: normalizeTags(tags) };
-    await this.host.saveSettings(this.settings);
-    if (!this.hooked) return;
+    const before = this.settings.settings.trackedTags;
+    await this.settings.save({ trackedTags: normalizeTags(tags) });
+    this.settingsApplied(before);
+  }
+
+  /** The synced settings changed on disk, for example brought by Sync: apply them. */
+  async reloadSettings(): Promise<void> {
+    const before = this.settings.settings.trackedTags;
+    try {
+      await this.settings.load();
+    } catch (e) {
+      // A half-written file; the complete write calls this again.
+      console.warn("sync-privacy: could not read the changed settings", e);
+      return;
+    }
+    this.settingsApplied(before);
+  }
+
+  /** Applies the synced settings after a load or save, given the tracked tags before it. */
+  private settingsApplied(trackedBefore: string[]): void {
+    this.changed();
+    this.tellReadOnly();
+    const tracked = this.settings.settings.trackedTags;
+    if (!this.hooked || tracked.join("\n") === trackedBefore.join("\n")) return;
     this.rebuildOwn();
     this.scheduleWrite();
     this.refilter();
+  }
+
+  /** Tells the user once when the synced settings become read-only. */
+  private tellReadOnly(): void {
+    if (!this.settings.readOnly) {
+      this.toldReadOnly = false;
+      return;
+    }
+    if (this.toldReadOnly) return;
+    this.toldReadOnly = true;
+    this.host.notify(
+      "sync-privacy: the synced settings were saved by a newer version of sync-privacy. " +
+        "They're used as far as this version understands them, but can't be changed here. Update sync-privacy to change them.",
+    );
   }
 
   status(): Status {
@@ -319,14 +395,52 @@ export class SyncPrivacy {
     return {
       hooked: this.hooked,
       problems: [...this.problems],
+      localSettingsNewer: this.localNewer,
+      settingsReadOnly: this.settings.readOnly,
       blockList: [...this.blockList],
-      trackedTags: [...this.settings.trackedTags],
+      trackedTags: [...this.settings.settings.trackedTags],
       blockedCount: this.blocked.size,
       existingCopies,
       protectLocal: this.protectLocal,
       manifestUpdated: this.manifestUpdated,
       manifestPath: this.manifestPath,
     };
+  }
+
+  /**
+   * Calls `listener` with the new status when it changes, at most once per
+   * 500 ms. Returns a function that unsubscribes.
+   */
+  onChange(listener: (status: Status) => void): () => void {
+    if (!this.listeners.size) this.lastStatus = JSON.stringify(this.status());
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size || !this.changeTimer) return;
+      clearTimeout(this.changeTimer);
+      this.changeTimer = null;
+    };
+  }
+
+  /** Something the status shows may have changed: tell the listeners if it did. */
+  private changed(): void {
+    if (!this.listeners.size || this.changeTimer) return;
+    const wait = Math.max(0, this.lastNotified + CHANGE_INTERVAL_MS - Date.now());
+    this.changeTimer = setTimeout(() => {
+      this.changeTimer = null;
+      const status = this.status();
+      const key = JSON.stringify(status);
+      if (key === this.lastStatus) return;
+      this.lastStatus = key;
+      this.lastNotified = Date.now();
+      for (const l of [...this.listeners]) {
+        try {
+          l(status);
+        } catch (e) {
+          console.error("sync-privacy: status listener failed", e);
+        }
+      }
+    }, wait);
   }
 
   /** Deletes local copies of blocked notes. Sync doesn't propagate these deletions. */
@@ -344,72 +458,72 @@ export class SyncPrivacy {
 
   // ---- local state ----
 
-  private loadLocal(): void {
-    const a = this.app;
-    let id = a.loadLocalStorage(LS + "deviceId");
-    if (typeof id !== "string" || !/^[0-9a-f]{8,}$/.test(id)) {
+  /** Reads the per-device settings. False, reading and writing nothing, when they're from a newer version. */
+  private loadLocal(): boolean {
+    if (!migrateLocal(this.app)) return false;
+    const local = readLocal(this.app);
+    let id = local.deviceId;
+    if (!id) {
       const b = crypto.getRandomValues(new Uint8Array(6));
       id = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-      a.saveLocalStorage(LS + "deviceId", id);
+      this.app.saveLocalStorage(LOCAL_KEYS.deviceId, id);
     }
-    this.deviceId = id as string;
-    const bl = a.loadLocalStorage(LS + "blockList");
-    this.blockList = Array.isArray(bl) ? normalizeTags(bl) : [];
-    this.userPaused = a.loadLocalStorage(LS + "userPaused") === true;
-    this.protectLocal = a.loadLocalStorage(LS + "protectLocal") !== false;
-    const others = a.loadLocalStorage(LS + "manifests");
-    if (others && typeof others === "object")
-      for (const [p, e] of Object.entries(others)) this.others.set(p, entriesFromJSON(e));
+    this.deviceId = id;
+    this.blockList = local.blockList;
+    this.userPaused = local.userPaused;
+    this.protectLocal = local.protectLocal;
+    for (const [p, e] of Object.entries(local.manifests)) this.others.set(p, entriesFromJSON(e));
+    return true;
   }
 
   private saveOthers(): void {
     const o: Record<string, unknown> = {};
     for (const [p, e] of this.others) o[p] = entriesToJSON(e);
-    this.app.saveLocalStorage(LS + "manifests", o);
+    this.app.saveLocalStorage(LOCAL_KEYS.manifests, o);
   }
 
   // ---- Sync hooks ----
 
   private installHooks(): void {
     const sync = this.sync!;
-    const self = this;
-    const allow = sync.filter._allowSyncFile;
+    const filter = sync.filter;
+    const allow = filter._allowSyncFile;
     const _sync = sync._sync;
     const saveData = sync.saveData;
     const setPause = sync.setPause;
     this.originals = { allow, _sync, saveData, setPause };
 
-    sync.filter._allowSyncFile = function (path: string, folder: boolean) {
-      if (self.hooked && !isManifest(path)) {
-        if (self.blocked.has(path)) return false;
-        if ((self.held.has(path) || self.pending.has(path)) && !self.hasPendingDownload(path)) return false;
+    filter._allowSyncFile = (path: string, folder: boolean) => {
+      if (this.hooked && !isManifest(path)) {
+        if (this.blocked.has(path)) return false;
+        if ((this.held.has(path) || this.pending.has(path)) && !this.hasPendingDownload(path)) return false;
       }
-      return allow.call(this, path, folder);
+      return allow.call(filter, path, folder);
     };
-    sync._sync = async function () {
-      await self.beforeStep();
-      const did = await _sync.call(this);
-      const changed = await self.afterStep();
+    sync._sync = async () => {
+      await this.beforeStep();
+      const did = await _sync.call(sync);
+      const changed = await this.afterStep();
       return did || changed;
     };
-    sync.saveData = function () {
-      if (!self.active) return saveData.call(this);
-      const p = this.pause;
-      this.pause = true;
+    sync.saveData = () => {
+      if (!this.active) return saveData.call(sync);
+      const p = sync.pause;
+      sync.pause = true;
       try {
-        return saveData.call(this);
+        return saveData.call(sync);
       } finally {
-        this.pause = p;
+        sync.pause = p;
       }
     };
-    sync.setPause = function (pause: boolean) {
-      if (!self.internalPause) {
-        self.userPaused = pause;
-        self.app.saveLocalStorage(LS + "userPaused", pause);
+    sync.setPause = (pause: boolean) => {
+      if (!this.internalPause) {
+        this.userPaused = pause;
+        this.app.saveLocalStorage(LOCAL_KEYS.userPaused, pause);
       }
-      return setPause.call(this, pause);
+      return setPause.call(sync, pause);
     };
-    sync.filter.filterCache = {};
+    filter.filterCache = {};
     this.hooked = true;
   }
 
@@ -479,6 +593,7 @@ export class SyncPrivacy {
     sync.changeFilter(() => {
       this.blocked = this.computeBlocked();
     });
+    this.changed();
     void this.removeUnprotected();
     return sync.newServerFiles.length !== before;
   }
@@ -537,7 +652,7 @@ export class SyncPrivacy {
       const f = server[p];
       const writtenHere = !f || f.deleted || (me && f.device === me);
       if (!writtenHere) continue;
-      const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p]!.hash === f.hash;
+      const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p].hash === f.hash;
       if (this.protectLocal || !uploaded) out.delete(p);
     }
     for (const p of this.releasing) out.delete(p);
@@ -579,9 +694,11 @@ export class SyncPrivacy {
     }
     const entries = parse(text);
     if (!entries) return false; // FR-5: keep the last readable contents
-    const before = JSON.stringify(entriesToJSON(this.others.get(path) ?? new Map()));
+    const prev: Entries = this.others.get(path) ?? new Map<string, Set<string>>();
+    const before = JSON.stringify(entriesToJSON(prev));
     this.others.set(path, entries);
     this.manifestUpdated = Date.now();
+    this.changed();
     if (JSON.stringify(entriesToJSON(entries)) === before) return false;
     this.saveOthers();
     return true;
@@ -591,9 +708,10 @@ export class SyncPrivacy {
 
   private registerEvents(): void {
     const { vault, metadataCache } = this.app;
-    const on = (source: Evented, name: string, cb: (...args: any[]) => unknown) =>
+    const on = (source: Evented, name: string, cb: (...args: never[]) => unknown) =>
       this.refs.push({ source, ref: source.on(name, cb) });
     const touched = (f: FileLike) => {
+      this.changed();
       if (isManifest(f.path)) return this.onManifestTouched(f.path);
       if (!isMarkdown(f.path)) return;
       this.pending.set(f.path, Date.now());
@@ -607,11 +725,13 @@ export class SyncPrivacy {
     on(vault, "create", touched);
     on(vault, "modify", touched);
     on(vault, "delete", (f: FileLike) => {
+      this.changed();
       if (isManifest(f.path)) return this.onManifestTouched(f.path);
       this.pending.delete(f.path);
       this.forget(f.path);
     });
     on(vault, "rename", (f: FileLike, oldPath: string) => {
+      this.changed();
       this.pending.delete(oldPath);
       const tags = this.own.get(oldPath);
       this.forget(oldPath);
@@ -644,7 +764,7 @@ export class SyncPrivacy {
   }
 
   private rebuildOwn(): void {
-    const tracked = this.settings.trackedTags;
+    const tracked = this.settings.settings.trackedTags;
     const next = new Map<string, Set<string>>();
     for (const f of this.app.vault.getMarkdownFiles()) {
       if (isManifest(f.path)) continue;
@@ -668,7 +788,7 @@ export class SyncPrivacy {
     const wasPending = this.pending.delete(f.path);
     const cache = this.app.metadataCache.getFileCache(f);
     if (!cache) return; // no evidence: keep the previous entry
-    const tags = trackedTagsOf(tagsOf(cache), this.settings.trackedTags);
+    const tags = trackedTagsOf(tagsOf(cache), this.settings.settings.trackedTags);
     const prev = this.own.get(f.path);
     const same = (prev?.size ?? 0) === tags.length && tags.every((t) => prev!.has(t));
     if (wasPending) delete this.sync!.filter.filterCache[f.path];
@@ -757,6 +877,7 @@ export class SyncPrivacy {
       if (f) await vault.modify(f, text);
       else await vault.create(path, text);
       this.manifestUpdated = Date.now();
+      this.changed();
     }
     if (!this.writeTimer) this.manifestDirty = false;
     void this.sync?.requestSync();
