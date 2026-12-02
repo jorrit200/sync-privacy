@@ -18,6 +18,8 @@ export class Device {
   settings: unknown = null;
   files = new Map<string, string>();
   local = new Map<string, unknown>();
+  /** The Obsidian version the host reports. */
+  appVersion = "1.15.1";
 
   constructor(world: World, name: string) {
     this.world = world;
@@ -48,6 +50,7 @@ export class Device {
       saveSettings: async (s: unknown) => {
         this.settings = structuredClone(s);
       },
+      appVersion: this.appVersion,
       notify: (m: string) => this.notices.push(m),
       hashFile: async (p: string) => {
         const c = this.files.get(p);
