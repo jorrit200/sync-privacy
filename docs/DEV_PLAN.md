@@ -3,6 +3,7 @@
 ## Goal
 
 Give both stores of settings, the synced `data.json` and the per-device local storage, a version and explicit migrations, and make saving `data.json` safe against concurrent changes from Sync. Behaviour is unchanged for current settings. Done when:
+- `npm run fuzz` reports no failures;
 - new requirement tests for versioning pass, along with all existing tests, the randomised runs and the real-Sync tests;
 - the measurements equal those on `main`.
 
@@ -25,6 +26,7 @@ More privacy features are planned, and they'll add settings. Without a version, 
 
 ## Steps
 
+0. [x] Randomised safety runs as `npm run fuzz` (`scripts/fuzz.ts`), so every phase can run them.
 1. [ ] Requirement for versioned settings.
 2. [ ] Requirement tests (failing).
 3. [ ] `src/settings.ts` with shapes, defaults and the migration runner; the first migrations.
