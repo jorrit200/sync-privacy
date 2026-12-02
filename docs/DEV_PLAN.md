@@ -47,9 +47,9 @@ Done when:
 
 1. [x] Requirements: confirmation and version guard.
 2. [x] Requirement tests (failing).
-3. [ ] Version guard in the hook layer, local storage keys, and the host's `appVersion`.
-4. [ ] Settings: version status and resume button.
-5. [ ] Confirmation modal for the protect switch.
+3. [x] Version guard in the hook layer, local storage keys, and the host's `appVersion`.
+4. [x] Settings: version status and resume button.
+5. [x] Confirmation modal for the protect switch.
 6. [ ] Real-Sync tests for both.
 7. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
 8. [ ] Docs, remove plan.
