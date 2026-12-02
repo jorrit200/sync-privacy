@@ -27,7 +27,7 @@ No functional requirement changes.
 - [x] follow Obsidian's description rules in the manifest
 - [x] add versions.json and an npm version hook that keeps manifest and versions.json in step
 - [x] set version 1.0.0
-- [ ] add a tag-triggered release workflow
+- [x] add a tag-triggered release workflow
 - [ ] document installing from releases and BRAT, and the disclosures
 - [ ] verify: tests, lint, typecheck, build, workflow syntax
 - [ ] remove dev plan
