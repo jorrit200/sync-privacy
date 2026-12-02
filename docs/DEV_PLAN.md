@@ -8,7 +8,7 @@ No functional requirement changes.
 
 ## Why
 
-- Obsidian requires a LICENSE file, a release whose tag equals `manifest.version` with `main.js` and `manifest.json` attached, and a description following its rules (at most 250 characters, ends with a period, correct names such as "Obsidian Sync").
+- Obsidian requires a LICENSE file, a release whose tag equals `manifest.version` with `main.js` and `manifest.json` attached, and a description following its rules (at most 250 characters, ends with a period, no "Obsidian" since the directory implies it, which `eslint-plugin-obsidianmd` checks).
 - `versions.json` lets Obsidian offer an older compatible release to users on an older app once `minAppVersion` moves.
 - Releases should be built by CI from the tagged commit, not from a local tree. The official workflow also attests the files, which the community directory recommends.
 - The policies require disclosures in the README. The plugin uses no network itself, but it changes how Obsidian Sync behaves, deletes local copies on request, and relies on undocumented internals. Users should read that before installing, and the README must not suggest the plugin is made by Obsidian.
