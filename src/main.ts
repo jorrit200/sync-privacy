@@ -1,5 +1,5 @@
 import { Notice, Plugin } from "obsidian";
-import { type AppLike, type Settings, SyncPrivacy } from "./engine.ts";
+import { type AppLike, SyncPrivacy } from "./engine.ts";
 import { SyncPrivacySettingTab } from "./settings-tab.ts";
 
 export default class SyncPrivacyPlugin extends Plugin {
@@ -8,8 +8,8 @@ export default class SyncPrivacyPlugin extends Plugin {
   async onload(): Promise<void> {
     this.engine = new SyncPrivacy({
       app: this.app as unknown as AppLike,
-      loadSettings: async () => (await this.loadData()) as Partial<Settings> | null,
-      saveSettings: (s) => this.saveData(s),
+      loadSettings: () => this.loadData() as Promise<unknown>,
+      saveSettings: (data) => this.saveData(data),
       // The engine only notifies about failures: keep them until clicked.
       notify: (m) => new Notice(m, 0),
       hashFile: (p) => this.hashFile(p),
@@ -38,7 +38,6 @@ export default class SyncPrivacyPlugin extends Plugin {
   }
 
   async onExternalSettingsChange(): Promise<void> {
-    const s = (await this.loadData()) as Partial<Settings> | null;
-    if (Array.isArray(s?.trackedTags)) await this.engine.setTrackedTags(s.trackedTags);
+    await this.engine.reloadSettings();
   }
 }

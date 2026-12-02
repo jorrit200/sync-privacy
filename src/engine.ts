@@ -8,10 +8,10 @@
  */
 
 import { type Entries, entriesFromJSON, entriesToJSON, parse, serialize } from "./manifest.ts";
+import { LOCAL_KEYS, type LocalStore, SyncedSettingsStore, migrateLocal, readLocal } from "./settings.ts";
 import { carries, normalizeTags, tagsOf, trackedTagsOf, type MetadataLike } from "./tags.ts";
 
 export const MANIFEST_DIR = "sync-privacy";
-const LS = "sync-privacy:";
 const PENDING_MAX_MS = 2000;
 /** Status listeners are called at most this often. */
 const CHANGE_INTERVAL_MS = 500;
@@ -26,7 +26,7 @@ interface Evented {
   on(name: string, cb: (...args: never[]) => unknown): EventRef;
   offref(ref: EventRef): void;
 }
-export interface AppLike {
+export interface AppLike extends LocalStore {
   vault: Evented & {
     getMarkdownFiles(): FileLike[];
     getAbstractFileByPath(path: string): FileLike | null;
@@ -42,8 +42,6 @@ export interface AppLike {
   };
   metadataCache: Evented & { getFileCache(file: FileLike): MetadataLike | null };
   internalPlugins: { getPluginById(id: string): { enabled: boolean; instance: unknown } | null };
-  loadLocalStorage(key: string): unknown;
-  saveLocalStorage(key: string, value: unknown): void;
 }
 
 /** The Sync internals sync-privacy hooks. Checked at runtime by `checkSync`. */
@@ -78,14 +76,12 @@ interface SyncLike {
   _sync: () => Promise<boolean>;
 }
 
-export interface Settings {
-  trackedTags: string[];
-}
-
 export interface Host {
   app: AppLike;
-  loadSettings(): Promise<Partial<Settings> | null>;
-  saveSettings(settings: Settings): Promise<void>;
+  /** Reads the synced settings file (`data.json`) as stored. */
+  loadSettings(): Promise<unknown>;
+  /** Writes the whole synced settings file. */
+  saveSettings(data: Record<string, unknown>): Promise<void>;
   notify(message: string): void;
   /** Hash of a file's current content, as Sync computes it (SHA-256 hex of its bytes), or null if unreadable. */
   hashFile(path: string): Promise<string | null>;
@@ -145,7 +141,7 @@ export class SyncPrivacy {
   private debounceMs: number;
 
   private deviceId = "";
-  private settings: Settings = { trackedTags: [] };
+  private settings: SyncedSettingsStore;
   private blockList: string[] = [];
   private userPaused = false;
   private protectLocal = true;
@@ -190,6 +186,7 @@ export class SyncPrivacy {
     this.host = host;
     this.app = host.app;
     this.debounceMs = host.debounceMs ?? 300;
+    this.settings = new SyncedSettingsStore({ load: () => host.loadSettings(), save: (d) => host.saveSettings(d) });
   }
 
   get manifestPath(): string {
@@ -212,8 +209,7 @@ export class SyncPrivacy {
 
   private async startHooks(): Promise<void> {
     this.loadLocal();
-    const s = await this.host.loadSettings();
-    this.settings = { trackedTags: normalizeTags(Array.isArray(s?.trackedTags) ? s.trackedTags : []) };
+    await this.settings.load();
 
     const sync = this.app.internalPlugins.getPluginById("sync")?.instance ?? null;
     this.problems = checkSync(sync);
@@ -313,7 +309,7 @@ export class SyncPrivacy {
   async setBlockList(tags: string[]): Promise<void> {
     const wasActive = this.active;
     this.blockList = normalizeTags(tags);
-    this.app.saveLocalStorage(LS + "blockList", this.blockList);
+    this.app.saveLocalStorage(LOCAL_KEYS.blockList, this.blockList);
     this.changed();
     if (!this.hooked) return;
     this.refilter();
@@ -323,7 +319,7 @@ export class SyncPrivacy {
 
   async setProtectLocal(protect: boolean): Promise<void> {
     this.protectLocal = protect;
-    this.app.saveLocalStorage(LS + "protectLocal", protect);
+    this.app.saveLocalStorage(LOCAL_KEYS.protectLocal, protect);
     this.changed();
     if (!this.hooked) return;
     this.refilter();
@@ -331,10 +327,29 @@ export class SyncPrivacy {
   }
 
   async setTrackedTags(tags: string[]): Promise<void> {
-    this.settings = { trackedTags: normalizeTags(tags) };
+    const before = this.settings.settings.trackedTags;
+    await this.settings.save({ trackedTags: normalizeTags(tags) });
+    this.settingsApplied(before);
+  }
+
+  /** The synced settings changed on disk, for example brought by Sync: apply them. */
+  async reloadSettings(): Promise<void> {
+    const before = this.settings.settings.trackedTags;
+    try {
+      await this.settings.load();
+    } catch (e) {
+      // A half-written file; the complete write calls this again.
+      console.warn("sync-privacy: could not read the changed settings", e);
+      return;
+    }
+    this.settingsApplied(before);
+  }
+
+  /** Applies the synced settings after a load or save, given the tracked tags before it. */
+  private settingsApplied(trackedBefore: string[]): void {
     this.changed();
-    await this.host.saveSettings(this.settings);
-    if (!this.hooked) return;
+    const tracked = this.settings.settings.trackedTags;
+    if (!this.hooked || tracked.join("\n") === trackedBefore.join("\n")) return;
     this.rebuildOwn();
     this.scheduleWrite();
     this.refilter();
@@ -346,7 +361,7 @@ export class SyncPrivacy {
       hooked: this.hooked,
       problems: [...this.problems],
       blockList: [...this.blockList],
-      trackedTags: [...this.settings.trackedTags],
+      trackedTags: [...this.settings.settings.trackedTags],
       blockedCount: this.blocked.size,
       existingCopies,
       protectLocal: this.protectLocal,
@@ -407,27 +422,25 @@ export class SyncPrivacy {
   // ---- local state ----
 
   private loadLocal(): void {
-    const a = this.app;
-    let id = a.loadLocalStorage(LS + "deviceId");
-    if (typeof id !== "string" || !/^[0-9a-f]{8,}$/.test(id)) {
+    migrateLocal(this.app);
+    const local = readLocal(this.app);
+    let id = local.deviceId;
+    if (!id) {
       const b = crypto.getRandomValues(new Uint8Array(6));
       id = [...b].map((x) => x.toString(16).padStart(2, "0")).join("");
-      a.saveLocalStorage(LS + "deviceId", id);
+      this.app.saveLocalStorage(LOCAL_KEYS.deviceId, id);
     }
-    this.deviceId = id as string;
-    const bl = a.loadLocalStorage(LS + "blockList");
-    this.blockList = Array.isArray(bl) ? normalizeTags(bl) : [];
-    this.userPaused = a.loadLocalStorage(LS + "userPaused") === true;
-    this.protectLocal = a.loadLocalStorage(LS + "protectLocal") !== false;
-    const others = a.loadLocalStorage(LS + "manifests");
-    if (others && typeof others === "object")
-      for (const [p, e] of Object.entries(others)) this.others.set(p, entriesFromJSON(e));
+    this.deviceId = id;
+    this.blockList = local.blockList;
+    this.userPaused = local.userPaused;
+    this.protectLocal = local.protectLocal;
+    for (const [p, e] of Object.entries(local.manifests)) this.others.set(p, entriesFromJSON(e));
   }
 
   private saveOthers(): void {
     const o: Record<string, unknown> = {};
     for (const [p, e] of this.others) o[p] = entriesToJSON(e);
-    this.app.saveLocalStorage(LS + "manifests", o);
+    this.app.saveLocalStorage(LOCAL_KEYS.manifests, o);
   }
 
   // ---- Sync hooks ----
@@ -467,7 +480,7 @@ export class SyncPrivacy {
     sync.setPause = (pause: boolean) => {
       if (!this.internalPause) {
         this.userPaused = pause;
-        this.app.saveLocalStorage(LS + "userPaused", pause);
+        this.app.saveLocalStorage(LOCAL_KEYS.userPaused, pause);
       }
       return setPause.call(sync, pause);
     };
@@ -712,7 +725,7 @@ export class SyncPrivacy {
   }
 
   private rebuildOwn(): void {
-    const tracked = this.settings.trackedTags;
+    const tracked = this.settings.settings.trackedTags;
     const next = new Map<string, Set<string>>();
     for (const f of this.app.vault.getMarkdownFiles()) {
       if (isManifest(f.path)) continue;
@@ -736,7 +749,7 @@ export class SyncPrivacy {
     const wasPending = this.pending.delete(f.path);
     const cache = this.app.metadataCache.getFileCache(f);
     if (!cache) return; // no evidence: keep the previous entry
-    const tags = trackedTagsOf(tagsOf(cache), this.settings.trackedTags);
+    const tags = trackedTagsOf(tagsOf(cache), this.settings.settings.trackedTags);
     const prev = this.own.get(f.path);
     const same = (prev?.size ?? 0) === tags.length && tags.every((t) => prev!.has(t));
     if (wasPending) delete this.sync!.filter.filterCache[f.path];
