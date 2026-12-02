@@ -92,8 +92,12 @@ export interface Host {
 export interface Status {
   /** Hooks are installed in Sync. */
   hooked: boolean;
-  /** Why hooks aren't installed, if they aren't. */
+  /** Why hooks aren't installed, if they aren't: Sync internals that are missing or unexpected. */
   problems: string[];
+  /** This device's settings come from a newer version of sync-privacy: no hooks, Sync stays paused. */
+  localSettingsNewer: boolean;
+  /** The synced settings come from a newer version of sync-privacy: they are read, never written. */
+  settingsReadOnly: boolean;
   blockList: string[];
   trackedTags: string[];
   /** Notes blocked on this device. */
@@ -145,6 +149,10 @@ export class SyncPrivacy {
   private blockList: string[] = [];
   private userPaused = false;
   private protectLocal = true;
+  /** Local storage comes from a newer version: nothing is read from or written to it. */
+  private localNewer = false;
+  /** The user was told the synced settings are read-only. */
+  private toldReadOnly = false;
 
   /** This device's notes carrying tracked tags: path -> tracked tags. */
   private own = new Map<string, Set<string>>();
@@ -208,8 +216,18 @@ export class SyncPrivacy {
   }
 
   private async startHooks(): Promise<void> {
-    this.loadLocal();
     await this.settings.load();
+    this.tellReadOnly();
+    if (!this.loadLocal()) {
+      this.localNewer = true;
+      this.host.notify(
+        "sync-privacy: this device's settings were saved by a newer version of sync-privacy. " +
+          "Tag blocking is not active and Sync stays paused to keep blocked notes safe. Update sync-privacy to resume.",
+      );
+      const sync = this.app.internalPlugins.getPluginById("sync")?.instance;
+      if (sync && typeof (sync as SyncLike).setPause === "function") (sync as SyncLike).setPause(true);
+      return;
+    }
 
     const sync = this.app.internalPlugins.getPluginById("sync")?.instance ?? null;
     this.problems = checkSync(sync);
@@ -307,6 +325,7 @@ export class SyncPrivacy {
   // ---- settings ----
 
   async setBlockList(tags: string[]): Promise<void> {
+    if (this.localNewer) return;
     const wasActive = this.active;
     this.blockList = normalizeTags(tags);
     this.app.saveLocalStorage(LOCAL_KEYS.blockList, this.blockList);
@@ -318,6 +337,7 @@ export class SyncPrivacy {
   }
 
   async setProtectLocal(protect: boolean): Promise<void> {
+    if (this.localNewer) return;
     this.protectLocal = protect;
     this.app.saveLocalStorage(LOCAL_KEYS.protectLocal, protect);
     this.changed();
@@ -348,6 +368,7 @@ export class SyncPrivacy {
   /** Applies the synced settings after a load or save, given the tracked tags before it. */
   private settingsApplied(trackedBefore: string[]): void {
     this.changed();
+    this.tellReadOnly();
     const tracked = this.settings.settings.trackedTags;
     if (!this.hooked || tracked.join("\n") === trackedBefore.join("\n")) return;
     this.rebuildOwn();
@@ -355,11 +376,27 @@ export class SyncPrivacy {
     this.refilter();
   }
 
+  /** Tells the user once when the synced settings become read-only. */
+  private tellReadOnly(): void {
+    if (!this.settings.readOnly) {
+      this.toldReadOnly = false;
+      return;
+    }
+    if (this.toldReadOnly) return;
+    this.toldReadOnly = true;
+    this.host.notify(
+      "sync-privacy: the synced settings were saved by a newer version of sync-privacy. " +
+        "They're used as far as this version understands them, but can't be changed here. Update sync-privacy to change them.",
+    );
+  }
+
   status(): Status {
     const existingCopies = [...this.blocked].filter((p) => this.app.vault.getAbstractFileByPath(p)).sort();
     return {
       hooked: this.hooked,
       problems: [...this.problems],
+      localSettingsNewer: this.localNewer,
+      settingsReadOnly: this.settings.readOnly,
       blockList: [...this.blockList],
       trackedTags: [...this.settings.settings.trackedTags],
       blockedCount: this.blocked.size,
@@ -421,8 +458,9 @@ export class SyncPrivacy {
 
   // ---- local state ----
 
-  private loadLocal(): void {
-    migrateLocal(this.app);
+  /** Reads the per-device settings. False, reading and writing nothing, when they're from a newer version. */
+  private loadLocal(): boolean {
+    if (!migrateLocal(this.app)) return false;
     const local = readLocal(this.app);
     let id = local.deviceId;
     if (!id) {
@@ -435,6 +473,7 @@ export class SyncPrivacy {
     this.userPaused = local.userPaused;
     this.protectLocal = local.protectLocal;
     for (const [p, e] of Object.entries(local.manifests)) this.others.set(p, entriesFromJSON(e));
+    return true;
   }
 
   private saveOthers(): void {

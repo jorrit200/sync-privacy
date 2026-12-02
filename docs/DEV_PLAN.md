@@ -37,7 +37,7 @@ More privacy features are planned, and they'll add settings. Without a version, 
 2. [x] Requirement tests (failing).
 3. [x] `src/settings.ts` with shapes, defaults and the migration runner; the first migrations.
 4. [x] Engine and plugin use it for load, save and external changes.
-5. [ ] Newer-version handling: synced settings read-only, local storage fails closed, each with a notice.
+5. [x] Newer-version handling: synced settings read-only, local storage fails closed, each with a notice.
 6. [ ] Settings tab shows read-only tracked tags and the reason.
 7. [ ] Real-Sync test for saving and external changes.
 8. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
