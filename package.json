@@ -9,7 +9,8 @@
     "test": "node --test \"test/*.test.ts\"",
     "measure": "node scripts/measure.ts",
     "test:sync": "node --test --test-concurrency=1 --test-timeout=600000 scripts/test-sync.ts",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "fuzz": "node scripts/fuzz.ts"
   },
   "repository": {
     "type": "git",
