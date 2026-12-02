@@ -20,6 +20,21 @@ export default defineConfig(
   },
   ...obsidianmd.configs.recommended,
   {
+    files: ["**/*.{ts,mts}"],
+    rules: {
+      // node:test's test() and describe() return promises the runner awaits.
+      "@typescript-eslint/no-floating-promises": [
+        "error",
+        { allowForKnownSafeCalls: [{ from: "package", package: "node:test", name: ["test", "describe", "it"] }] },
+      ],
+    },
+  },
+  {
+    // The engine has no DOM and runs under Node in the tests: its timers belong to no window.
+    files: ["src/engine.ts"],
+    rules: { "obsidianmd/prefer-window-timers": "off" },
+  },
+  {
     // Tests and scripts run in Node, not in Obsidian.
     files: ["test/**/*.ts", "scripts/**/*.ts"],
     languageOptions: {
