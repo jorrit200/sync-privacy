@@ -80,4 +80,4 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 | NFR-5 | Time from Obsidian start until Sync resumes on a blocking device | should | ≤ 2 s after layout ready | ~1 s | manual, Sync log timestamps |
 | NFR-6 | Platforms | desktop: must; mobile: should | desktop and mobile | desktop verified | manual |
 | NFR-7 | Runtime dependencies | should | none | none | `package.json` |
-| NFR-8 | Supported versions | must | current Obsidian with Sync | tested: Obsidian 1.15.1 | real-Sync tests (`npm run test:sync`) |
+| NFR-8 | Supported versions | must | current Obsidian with Sync | verified: Obsidian 1.15.1 (`VERIFIED_OBSIDIAN`, FR-20) | real-Sync tests (`npm run test:sync`) |
