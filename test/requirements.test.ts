@@ -338,6 +338,26 @@ describe("blocking", () => {
     assert.deepEqual(work.engine!.status().existingCopies, []);
   });
 
+  test("FR-18 the confirmation counts the notes switching protection off removes right away", async () => {
+    const { world, home, work } = await setup();
+    for (const p of ["e.md", "f.md"]) await home.write(p, note([], "plain"));
+    await world.settle();
+    for (const p of ["e.md", "f.md"]) await home.write(p, note([P], "private"));
+    await work.write("w.md", note([P], "written at work"));
+    await world.settle();
+    await work.write("f.md", note([], "plain, edited at work"));
+    await world.settle();
+    assert.equal(home.read("w.md"), note([P], "written at work"), "home lists the note written at work");
+    const removable = await work.engine!.removableIfUnprotected();
+    assert.deepEqual(removable, ["e.md", "w.md"]);
+    assert.ok(work.has("e.md") && work.has("w.md"), "counting removes nothing");
+    assert.equal(work.engine!.status().protectLocal, true);
+    await work.engine!.setProtectLocal(false);
+    await world.settle();
+    assert.ok(!work.has("e.md") && !work.has("w.md"));
+    assert.equal(work.read("f.md"), note([], "plain, edited at work"));
+  });
+
   test("FR-18 unprotected: a copy with edits the server never got stays", async () => {
     const { world, home, work } = await setup();
     await home.write("e.md", note([], "plain"));
@@ -574,6 +594,117 @@ describe("safety", () => {
   });
 });
 
+describe("version guard", () => {
+  const UNVERIFIED = "9.9.0";
+  const told = (d: Device, version: string) => d.notices.filter((n) => n.includes(version)).length;
+
+  /** Restarts the device on another Obsidian version. */
+  async function upgrade(d: Device, version: string) {
+    await d.quit();
+    d.appVersion = version;
+    await d.boot();
+  }
+
+  test("FR-20 an unverified version keeps a blocking device paused until accepted", async () => {
+    const { world, home, work } = await setup();
+    await home.write("s.md", note([P]));
+    await world.settle();
+    await upgrade(work, UNVERIFIED);
+    await home.write("later.md", note([], "plain"));
+    await world.settle();
+    let s = work.engine!.status();
+    assert.equal(s.hooked, true);
+    assert.equal(s.obsidianVersion, UNVERIFIED);
+    assert.equal(s.versionVerified, false);
+    assert.equal(s.versionHold, true);
+    assert.ok(s.verifiedVersions.includes("1.15.1"));
+    assert.ok(work.sync.pause, "Sync paused");
+    assert.ok(!work.has("later.md"), "nothing downloaded while held");
+    assert.equal(told(work, UNVERIFIED), 1, work.notices.join("\n"));
+
+    work.sync.setPause(false);
+    await world.settle();
+    assert.ok(work.sync.pause, "Sync's own resume doesn't bypass the guard");
+    assert.ok(!work.has("later.md"));
+    assert.equal(told(work, UNVERIFIED), 2, "the user is told where to resume");
+
+    await work.engine!.acceptVersion();
+    await world.settle();
+    s = work.engine!.status();
+    assert.equal(s.versionHold, false);
+    assert.equal(s.versionAccepted, true);
+    assert.ok(!work.sync.pause, "Sync resumed");
+    assert.ok(work.has("later.md"));
+    assert.ok(!work.has("s.md"));
+    assert.ok(!deletedOnServer(world, "s.md"));
+  });
+
+  test("FR-20 an accepted version needs no confirmation again; another unverified one does", async () => {
+    const { world, work } = await setup();
+    await upgrade(work, UNVERIFIED);
+    await work.engine!.acceptVersion();
+    await work.restart();
+    await world.settle();
+    assert.ok(!work.sync.pause);
+    assert.equal(work.engine!.status().versionHold, false);
+    assert.equal(told(work, UNVERIFIED), 1);
+    await upgrade(work, "9.9.1");
+    await world.settle();
+    assert.ok(work.sync.pause);
+    assert.equal(work.engine!.status().versionHold, true);
+  });
+
+  test("FR-20 a user's own pause is kept when the version is accepted", async () => {
+    const { world, work } = await setup();
+    await upgrade(work, UNVERIFIED);
+    work.sync.setPause(true);
+    await work.engine!.acceptVersion();
+    await world.settle();
+    assert.ok(work.sync.pause);
+  });
+
+  test("FR-20 a device without a block list runs as usual and is told once per version", async () => {
+    const { world, home, work } = await setup();
+    await upgrade(home, UNVERIFIED);
+    await home.write("t.md", note([P]));
+    await home.write("u.md", note([]));
+    await world.settle();
+    assert.ok(!home.sync.pause);
+    assert.equal(home.engine!.status().versionHold, false);
+    assert.ok(work.has("u.md") && !work.has("t.md"));
+    await home.restart();
+    await world.settle();
+    assert.equal(told(home, UNVERIFIED), 1, home.notices.join("\n"));
+    await upgrade(home, "9.9.1");
+    assert.equal(told(home, "9.9.1"), 1);
+  });
+
+  test("FR-20 setting a block list on an unverified version pauses Sync; emptying it resumes", async () => {
+    const { world, home } = await setup();
+    await upgrade(home, UNVERIFIED);
+    await world.settle();
+    await home.engine!.setBlockList(["other"]);
+    assert.ok(home.sync.pause);
+    assert.equal(home.engine!.status().versionHold, true);
+    await home.engine!.setBlockList([]);
+    await world.settle();
+    assert.ok(!home.sync.pause);
+    assert.equal(home.engine!.status().versionHold, false);
+  });
+
+  test("FR-20 disabling the plugin while held lets Sync run and download blocked notes", async () => {
+    const { world, home, work } = await setup();
+    await home.write("d.md", note([P]));
+    await world.settle();
+    await upgrade(work, UNVERIFIED);
+    await work.disable();
+    await world.settle();
+    assert.ok(!work.sync.pause);
+    assert.equal(work.read("d.md"), home.read("d.md"));
+    assert.ok(!deletedOnServer(world, "d.md"));
+  });
+});
+
 describe("status", () => {
   test("FR-17 status reports hooks, counts, existing copies and manifest time", async () => {
     const { world, home, work } = await setup();
@@ -587,6 +718,9 @@ describe("status", () => {
     assert.equal(s.blockedCount, 2);
     assert.deepEqual(s.existingCopies, ["e.md"]);
     assert.equal(typeof s.manifestUpdated, "number");
+    assert.equal(s.obsidianVersion, "1.15.1");
+    assert.equal(s.versionVerified, true);
+    assert.equal(s.versionHold, false);
   });
 
   test("FR-17 status changes are reported while subscribed", async () => {

@@ -231,3 +231,106 @@ test("settings: saves keep unknown keys, changes on disk apply, and newer settin
   assert.equal((await status(HOME)).settingsReadOnly, false);
   assert.deepEqual(await tracked(), [P]);
 });
+
+/** Opens this plugin's settings tab in `v`, runs `body` (inside an async function, with `el` the tab's content and helpers to find rows, modals and buttons), and closes the settings. */
+const inSettings = <T>(v: string, body: string) =>
+  evalIn<T>(
+    v,
+    `app.setting.open();app.setting.openTabById("sync-privacy");await new Promise(r=>setTimeout(r,500));` +
+      `const el=app.setting.activeTab.containerEl;const wait=(ms)=>new Promise(r=>setTimeout(r,ms));` +
+      `const item=(name)=>[...el.querySelectorAll(".setting-item")].find(i=>i.querySelector(".setting-item-name")?.textContent===name);` +
+      // The settings may open in a window of their own; their modals open there.
+      `const modal=(title)=>[el.ownerDocument,document].flatMap(d=>[...d.querySelectorAll(".modal-container")]).find(m=>m.querySelector(".modal-title")?.textContent===title);` +
+      `const press=(root,text)=>[...root.querySelectorAll("button")].find(b=>b.textContent===text&&b.isShown()).click();` +
+      `try{${body}}finally{app.setting.close()}`,
+  );
+
+test("version guard: an unverified version keeps the blocking device paused until resumed in the settings", async () => {
+  const version = `99.0.0-e2e-${id}`;
+  const plain = path("guard-plain");
+  const tagged = path("guard-tagged");
+  await write(HOME, tagged, note([P], "private"));
+  await idle(HOME);
+  await idle(WORK);
+  try {
+    // The same plugin, with a host that reports an unverified version.
+    const held = await evalIn<boolean>(
+      WORK,
+      `e.unload();const n=new e.constructor({...e.host,appVersion:${JSON.stringify(version)}});sp.engine=n;await n.start();return n.status().versionHold`,
+    );
+    assert.equal(held, true);
+    assert.equal(await evalIn(WORK, "return s.pause"), true, "Sync paused");
+
+    await run("obsidian", [`vault=${WORK}`, "sync", "on"]);
+    assert.equal(await evalIn(WORK, "return s.pause"), true, "Sync's own resume doesn't bypass the guard");
+
+    await write(HOME, plain, note([], "plain"));
+    await idle(HOME);
+    await new Promise((r) => setTimeout(r, 10_000));
+    assert.equal(await read(WORK, plain), null, "nothing downloaded while held");
+
+    const shown = await inSettings<{ desc: string; buttons: number }>(
+      WORK,
+      `const row=item("Obsidian version");const r={desc:row.querySelector(".setting-item-description").textContent,buttons:[...row.querySelectorAll("button")].filter(b=>b.isShown()).length};` +
+        `press(row,"Resume Sync on this version");await wait(500);return r`,
+    );
+    assert.match(shown.desc, new RegExp(`${version.replace(/[.]/g, "\\.")}: not verified`));
+    assert.equal(shown.buttons, 1);
+    await until("work downloads the plain note", () => read(WORK, plain), (c) => c === note([], "plain"));
+    const st = await evalIn<{ hold: boolean; accepted: boolean; pause: boolean }>(
+      WORK,
+      "const x=sp.engine.status();return {hold:x.versionHold,accepted:x.versionAccepted,pause:s.pause}",
+    );
+    assert.deepEqual(st, { hold: false, accepted: true, pause: false });
+    await idle(WORK);
+    assert.equal(await read(WORK, tagged), null, "blocked notes stay blocked");
+    assert.ok(await serverHas(HOME, tagged));
+  } finally {
+    await evalIn(
+      WORK,
+      `const k="sync-privacy:acceptedVersions";app.saveLocalStorage(k,(app.loadLocalStorage(k)??[]).filter(v=>v!==${JSON.stringify(version)}));` +
+        `document.querySelectorAll(".notice").forEach(n=>n.textContent.includes(${JSON.stringify(version)})&&n.remove())`,
+    );
+    await run("obsidian", [`vault=${WORK}`, "plugin:reload", "id=sync-privacy"]);
+    await until("hooked again on the verified version", () => evalIn<{ hooked: boolean; pause: boolean; hold: boolean }>(WORK, "const x=e.status();return {hooked:x.hooked,pause:s.pause,hold:x.versionHold}"), (x) => x.hooked && !x.pause && !x.hold);
+  }
+});
+
+test("switching protection off asks first: cancel keeps it on, confirming removes the counted notes", async () => {
+  const p = path("confirm");
+  await write(HOME, p, note([], "plain"));
+  await until("work gets the plain note", () => read(WORK, p), (c) => c !== null);
+  await write(HOME, p, note([P], "private"));
+  await idle(HOME);
+  await until("listed as existing copy", () => status(WORK), (s) => s.existingCopies.includes(p));
+  const removable = await evalIn<string[]>(WORK, "return await e.removableIfUnprotected()");
+  assert.ok(removable.includes(p), JSON.stringify(removable));
+  const toggle = `const t=()=>item("Protect locally edited files").querySelector(".checkbox-container");`;
+  const modal = `const m=modal("Stop protecting local edits?");const r={title:m?.querySelector(".modal-title")?.textContent,text:m?.querySelector(".modal-content")?.textContent};`;
+  try {
+    const cancelled = await inSettings<{ title: string; text: string; on: boolean; protect: boolean }>(
+      WORK,
+      `${toggle}t().click();await wait(1000);${modal}press(m,"Cancel");await wait(500);` +
+        `return {...r,on:t().classList.contains("is-enabled"),protect:e.status().protectLocal}`,
+    );
+    assert.equal(cancelled.title, "Stop protecting local edits?");
+    const n = removable.length;
+    assert.ok(cancelled.text.includes(n === 1 ? "1 blocked note is removed" : `${n} blocked notes are removed`), cancelled.text);
+    assert.deepEqual([cancelled.on, cancelled.protect], [true, true], "cancel keeps protection on");
+    assert.notEqual(await read(WORK, p), null);
+
+    const confirmed = await inSettings<{ on: boolean; protect: boolean }>(
+      WORK,
+      `${toggle}t().click();await wait(1000);${modal}press(m,"Remove them");await wait(500);` +
+        `return {on:t().classList.contains("is-enabled"),protect:e.status().protectLocal}`,
+    );
+    assert.deepEqual(confirmed, { on: false, protect: false });
+    await until("removed on work", () => read(WORK, p), (c) => c === null);
+    await idle(WORK);
+    await idle(HOME);
+    assert.equal(await read(HOME, p), note([P], "private"));
+    assert.ok(await serverHas(HOME, p));
+  } finally {
+    await evalIn(WORK, "await e.setProtectLocal(true)");
+  }
+});

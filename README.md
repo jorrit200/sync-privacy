@@ -4,7 +4,7 @@ An Obsidian plugin that adds privacy controls on top of [Obsidian Sync](https://
 
 **Tag-based blocking**: a device can refuse to download notes that carry certain tags, while your other devices sync them as usual. For example, keep `#personal` notes off a work laptop.
 
-> **Status: first draft.** It relies on undocumented internals of Obsidian Sync (tested on Obsidian 1.15.1) and checks them at startup. Try it on a throwaway vault first.
+> **Status: first draft.** It relies on undocumented internals of Obsidian Sync (verified on Obsidian 1.15.1). It checks them at startup, and on other Obsidian versions keeps Sync paused on a blocking device until you resume it. Try it on a throwaway vault first.
 
 ## How it works
 
@@ -44,9 +44,12 @@ In Settings → Sync Privacy, under **Blocking**:
 - **Protect locally edited files** (on by default, per device):
   - **On:** notes you write or edit on this device stay here, even with a blocked tag.
   - **Off:** this device keeps no blocked notes. Notes written here are uploaded first, then removed locally once the server has their latest version. Blocked copies from before are removed too. A copy with edits the server never got is kept and listed under Status.
+  - Switching it off asks first, and says how many notes are removed right away.
+
 **Status** updates live while the settings are open:
 
 - **Sync hooks**: whether the plugin is active, or why not.
+- **Obsidian version**: whether sync-privacy was verified on it. On an unverified version, a blocking device shows **Resume Sync on this version** here (see below).
 - **Blocked notes**: how many notes are blocked on this device.
 - **Manifests**: when this device last read or wrote one, and the path of its own.
 - **Blocked notes still on this device**: blocked notes that were here from before. These local copies are frozen: neither updated nor uploaded. **Remove local copies** deletes only these copies, including any edits made here.
@@ -59,6 +62,7 @@ What to expect:
 - **Removing a tag, or removing a tag from the block list**, makes the blocking device download the note.
 - **Notes you write on the blocking device** itself sync normally, even with a blocked tag, while local edits are protected. Unprotected, they disappear from it moments after they're uploaded and another device has listed them.
 - **Sync on a blocking device starts paused** and resumes once the plugin has loaded. If the plugin is missing or Sync looks different after an Obsidian update, Sync stays paused, so nothing is downloaded or deleted. Disabling the plugin in settings downloads the blocked notes and turns this off.
+- **On an Obsidian version sync-privacy wasn't verified on**, Sync on a blocking device stays paused, including against Sync's own resume button, until you choose **Resume Sync on this version** under Status. Sync can behave differently on a new version without looking different, and that behaviour keeps blocked notes safe. The choice is kept for that version on that device. A device that blocks nothing runs as usual and shows a notice once per version.
 - **Settings saved by a newer version of the plugin** are used but not changed. Tracked tags saved by a newer version on another device are locked until you update the plugin here. If this device's own settings come from a newer version, for example after downgrading, blocking is off and Sync stays paused until you update.
 
 ## Limits

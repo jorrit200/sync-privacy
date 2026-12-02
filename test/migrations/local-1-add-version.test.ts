@@ -20,5 +20,7 @@ test("local 1: unversioned keys stay where they are and get a version", () => {
     protectLocal: false,
     userPaused: true,
     manifests: { "sync-privacy/x.md": { personal: ["YQ"] } },
+    acceptedVersions: [],
+    versionWarned: null,
   });
 });

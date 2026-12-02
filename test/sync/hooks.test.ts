@@ -7,13 +7,13 @@ import { FakeApp } from "../fake-obsidian.ts";
 import { FakeServer, type FakeSync } from "../fake-sync.ts";
 
 /** A writer device `a` and a device `b` whose Sync is hooked. */
-async function setup() {
+async function setup(appVersion = "1.15.1") {
   const server = new FakeServer();
   const a = new FakeApp("a", server, new Map(), new Map());
   const b = new FakeApp("b", server, new Map(), new Map());
   a.sync.connect();
   b.sync.connect();
-  const hooks = new SyncHooks(b);
+  const hooks = new SyncHooks(b, appVersion);
   const settle = async () => {
     for (let i = 0; i < 20; i++) {
       await a.sync.requestSync();
@@ -133,6 +133,52 @@ test("hooks: resume applies the user's pause choice without recording it again",
   await attach(hooks, true);
   assert.equal(b.sync.pause, true);
   assert.equal(b.localStorage.has(LOCAL_KEYS.userPaused), false);
+});
+
+test("hooks: an unverified version keeps Sync paused while fail-closed, also against the user's resume, until accepted", async () => {
+  const { a, b, hooks, settle } = await setup("9.9.0");
+  const f = blocker(new Set(), true);
+  hooks.add(f);
+  let refused = 0;
+  hooks.onResumeRefused = () => refused++;
+  await attach(hooks);
+  assert.equal(hooks.versionVerified, false);
+  assert.equal(hooks.versionHold, true);
+  assert.ok(b.sync.pause);
+  b.sync.setPause(false);
+  assert.ok(b.sync.pause, "the user's resume is refused");
+  assert.equal(refused, 1);
+  assert.equal(b.loadLocalStorage(LOCAL_KEYS.userPaused), false, "the user's choice is kept for later");
+  await a.vault.create("x.md", "x");
+  await settle();
+  assert.ok(!b.vault.files.has("x.md"));
+  hooks.acceptVersion();
+  assert.equal(hooks.versionHold, false);
+  assert.deepEqual(b.loadLocalStorage(LOCAL_KEYS.acceptedVersions), ["9.9.0"]);
+  assert.ok(!b.sync.pause);
+  await settle();
+  assert.ok(b.vault.files.has("x.md"));
+});
+
+test("hooks: the version guard follows fail-closed and lets go on release", async () => {
+  const { b, hooks } = await setup("9.9.0");
+  const f = blocker();
+  hooks.add(f);
+  await attach(hooks);
+  assert.equal(hooks.versionHold, false, "nothing needs fail-closed");
+  assert.ok(!b.sync.pause);
+  f.failClosed = true;
+  hooks.applyVersionGuard();
+  assert.ok(b.sync.pause);
+  f.failClosed = false;
+  hooks.applyVersionGuard();
+  assert.ok(!b.sync.pause);
+  f.failClosed = true;
+  hooks.applyVersionGuard();
+  hooks.releaseAll();
+  hooks.remove();
+  await hooks.runUnhooked();
+  assert.ok(!b.sync.pause, "a disable runs Sync with the user's choice");
 });
 
 test("hooks: unexpected Sync internals install nothing and pause only when fail-closed is needed", async () => {

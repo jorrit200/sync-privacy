@@ -121,6 +121,10 @@ export const LOCAL_KEYS = {
   userPaused: "sync-privacy:userPaused",
   /** Last readable contents of other devices' manifests. */
   manifests: "sync-privacy:manifests",
+  /** Obsidian versions the user accepted on this device (FR-20). */
+  acceptedVersions: "sync-privacy:acceptedVersions",
+  /** The last unverified Obsidian version a device without a block list warned about. */
+  versionWarned: "sync-privacy:versionWarned",
 } as const;
 
 export interface LocalSettings {
@@ -130,9 +134,19 @@ export interface LocalSettings {
   userPaused: boolean;
   /** Manifest path -> entries as stored by `entriesToJSON`. */
   manifests: Record<string, unknown>;
+  acceptedVersions: string[];
+  versionWarned: string | null;
 }
 
-export const LOCAL_DEFAULTS: LocalSettings = { deviceId: null, blockList: [], protectLocal: true, userPaused: false, manifests: {} };
+export const LOCAL_DEFAULTS: LocalSettings = {
+  deviceId: null,
+  blockList: [],
+  protectLocal: true,
+  userPaused: false,
+  manifests: {},
+  acceptedVersions: [],
+  versionWarned: null,
+};
 
 /**
  * Migrates the per-device settings to the current version. Returns false,
@@ -152,11 +166,15 @@ export function readLocal(store: LocalStore): LocalSettings {
   const id = get("deviceId");
   const blockList = get("blockList");
   const manifests = get("manifests");
+  const accepted = get("acceptedVersions");
+  const warned = get("versionWarned");
   return {
     deviceId: typeof id === "string" && /^[0-9a-f]{8,}$/.test(id) ? id : LOCAL_DEFAULTS.deviceId,
     blockList: Array.isArray(blockList) ? normalizeTags(blockList.filter((t) => typeof t === "string")) : [],
     protectLocal: get("protectLocal") !== false,
     userPaused: get("userPaused") === true,
     manifests: isRecord(manifests) ? manifests : {},
+    acceptedVersions: Array.isArray(accepted) ? accepted.filter((v) => typeof v === "string") : [],
+    versionWarned: typeof warned === "string" ? warned : LOCAL_DEFAULTS.versionWarned,
   };
 }
