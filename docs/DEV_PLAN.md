@@ -24,7 +24,7 @@ No functional requirement changes.
 ## Steps
 
 - [x] add MIT license
-- [ ] follow Obsidian's description rules in the manifest
+- [x] follow Obsidian's description rules in the manifest
 - [ ] add versions.json and an npm version hook that keeps manifest and versions.json in step
 - [ ] set version 1.0.0
 - [ ] add a tag-triggered release workflow
