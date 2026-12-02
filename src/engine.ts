@@ -9,8 +9,8 @@
 
 import { TagBlocking, type TagBlockingApp } from "./features/tag-blocking/tag-blocking.ts";
 import { normalizeTags } from "./features/tag-blocking/tags.ts";
-import { SyncedSettingsStore, migrateLocal, readLocal } from "./settings.ts";
-import { type HooksApp, SyncHooks } from "./sync/hooks.ts";
+import { LOCAL_KEYS, SyncedSettingsStore, migrateLocal, readLocal } from "./settings.ts";
+import { type HooksApp, SyncHooks, VERIFIED_OBSIDIAN } from "./sync/hooks.ts";
 
 /** Status listeners are called at most this often. */
 const CHANGE_INTERVAL_MS = 500;
@@ -53,6 +53,16 @@ export interface Status {
   /** When this device last read or wrote a manifest (ms since epoch), or null. */
   manifestUpdated: number | null;
   manifestPath: string;
+  /** The running Obsidian version. */
+  obsidianVersion: string;
+  /** The versions sync-privacy was verified on. */
+  verifiedVersions: string[];
+  /** The running version is one of `verifiedVersions`. */
+  versionVerified: boolean;
+  /** The user accepted the running version on this device. */
+  versionAccepted: boolean;
+  /** The version guard keeps Sync paused until the user accepts the running version (FR-20). */
+  versionHold: boolean;
 }
 
 export class SyncPrivacy {
@@ -68,6 +78,10 @@ export class SyncPrivacy {
   private localNewer = false;
   /** The user was told the synced settings are read-only. */
   private toldReadOnly = false;
+  /** The user was told the version guard holds Sync. */
+  private toldHold = false;
+  /** The last unverified version a device without a block list warned about. */
+  private versionWarned: string | null = null;
 
   private listeners = new Set<(status: Status) => void>();
   private changeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -88,6 +102,7 @@ export class SyncPrivacy {
       changed: () => this.changed(),
     });
     this.hooks.add(this.tagBlocking);
+    this.hooks.onResumeRefused = () => this.host.notify(this.holdMessage());
   }
 
   get manifestPath(): string {
@@ -133,6 +148,7 @@ export class SyncPrivacy {
     this.hooks.install(this.userPaused);
     await this.tagBlocking.start();
     await this.hooks.resume();
+    this.tellVersion();
   }
 
   /** User disabled or uninstalled the plugin: let Sync catch up on everything, then run plainly. */
@@ -166,6 +182,17 @@ export class SyncPrivacy {
     if (!this.hooks.hooked) return;
     this.tagBlocking.refilter();
     if (this.hooks.failClosed !== wasFailClosed) await this.hooks.persistPause();
+    this.hooks.applyVersionGuard();
+    this.tellVersion();
+    void this.hooks.sync!.requestSync();
+  }
+
+  /** The user accepts the running Obsidian version on this device: Sync resumes if the version guard held it. */
+  async acceptVersion(): Promise<void> {
+    if (this.localNewer || !this.hooks.hooked) return;
+    this.hooks.acceptVersion();
+    this.toldHold = false;
+    this.changed();
     void this.hooks.sync!.requestSync();
   }
 
@@ -220,6 +247,37 @@ export class SyncPrivacy {
     );
   }
 
+  /**
+   * Tells the user about an unverified Obsidian version: whenever the version
+   * guard starts holding Sync, and once per version on a device that blocks
+   * nothing.
+   */
+  private tellVersion(): void {
+    const h = this.hooks;
+    if (!h.hooked || h.versionVerified || h.versionAccepted) return;
+    if (h.versionHold) {
+      if (!this.toldHold) this.host.notify(this.holdMessage());
+      this.toldHold = true;
+      return;
+    }
+    this.toldHold = false;
+    if (h.wantsFailClosed || this.versionWarned === h.appVersion) return;
+    this.versionWarned = h.appVersion;
+    this.app.saveLocalStorage(LOCAL_KEYS.versionWarned, h.appVersion);
+    this.host.notify(
+      `sync-privacy hasn't been verified on Obsidian ${h.appVersion}. This device blocks nothing, so Sync runs as usual. ` +
+        "A device that blocks tags keeps Sync paused on this version until you resume it there.",
+    );
+  }
+
+  private holdMessage(): string {
+    return (
+      `sync-privacy hasn't been verified on Obsidian ${this.hooks.appVersion}, and Sync may behave differently on it. ` +
+      "Sync stays paused on this device to keep blocked notes safe. " +
+      "To resume, choose \"Resume Sync on this version\" in Settings → Sync Privacy."
+    );
+  }
+
   status(): Status {
     const tb = this.tagBlocking;
     return {
@@ -234,6 +292,11 @@ export class SyncPrivacy {
       protectLocal: tb.protectLocal,
       manifestUpdated: tb.manifestUpdated,
       manifestPath: tb.manifestPath,
+      obsidianVersion: this.hooks.appVersion,
+      verifiedVersions: [...VERIFIED_OBSIDIAN],
+      versionVerified: this.hooks.versionVerified,
+      versionAccepted: this.hooks.versionAccepted,
+      versionHold: this.hooks.versionHold,
     };
   }
 
@@ -286,6 +349,8 @@ export class SyncPrivacy {
     const local = readLocal(this.app);
     this.tagBlocking.load(local);
     this.userPaused = local.userPaused;
+    this.hooks.acceptedVersions = local.acceptedVersions;
+    this.versionWarned = local.versionWarned;
     return true;
   }
 }
