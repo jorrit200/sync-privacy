@@ -29,5 +29,5 @@ No functional requirement changes.
 - [x] set version 1.0.0
 - [x] add a tag-triggered release workflow
 - [x] document installing from releases and BRAT, and the disclosures
-- [ ] verify: tests, lint, typecheck, build, workflow syntax
+- [x] verify: tests, lint, typecheck, build, workflow syntax
 - [ ] remove dev plan
