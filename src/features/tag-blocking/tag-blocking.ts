@@ -325,9 +325,7 @@ export class TagBlocking implements SyncFeature {
           const f = this.app.vault.getAbstractFileByPath(p);
           // Re-check after the await: a change since then makes the file pending.
           if (!hash || !f || !this.blocked.has(p) || this.pending.has(p) || this.held.has(p)) continue;
-          const server = this.sync!.serverFiles[p];
-          const synced = this.sync!.localFiles[p]?.synchash;
-          if (!((server && !server.deleted && server.hash === hash) || (synced && synced === hash))) continue;
+          if (!this.onServer(p, hash)) continue;
           await this.app.vault.delete(f, true);
         }
       } while (this.removeAgain);
@@ -336,7 +334,15 @@ export class TagBlocking implements SyncFeature {
     }
   }
 
-  private computeBlocked(): Set<string> {
+  /** The content `hash` is on the server: Sync's server record, or the content this device last exchanged with it. */
+  private onServer(path: string, hash: string): boolean {
+    const server = this.sync!.serverFiles[path];
+    const synced = this.sync!.localFiles[path]?.synchash;
+    return (!!server && !server.deleted && server.hash === hash) || (!!synced && synced === hash);
+  }
+
+  /** The blocked set, with local edits protected (`protect`) or not. */
+  private computeBlocked(protect = this.protectLocal): Set<string> {
     const out = new Set<string>();
     if (!this.blockList.length) return out;
     const matches = (tag: string) => this.blockList.some((b) => carries(tag, b));
@@ -358,7 +364,7 @@ export class TagBlocking implements SyncFeature {
       const writtenHere = !f || f.deleted || (me && f.device === me);
       if (!writtenHere) continue;
       const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p].hash === f.hash;
-      if (this.protectLocal || !uploaded) out.delete(p);
+      if (protect || !uploaded) out.delete(p);
     }
     for (const p of this.releasing) out.delete(p);
     for (const p of out) if (isManifest(p)) out.delete(p);
