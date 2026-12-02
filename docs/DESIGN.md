@@ -1,6 +1,16 @@
 # Design
 
-How sync-privacy meets [the requirements](REQUIREMENTS.md). The engine lives in `src/engine.ts`. `src/main.ts` only wires it into Obsidian.
+How sync-privacy meets [the requirements](REQUIREMENTS.md).
+
+## Layout
+
+- `src/main.ts` only wires the plugin into Obsidian: the engine, the settings tab, the unload paths.
+- `src/engine.ts`, `SyncPrivacy`: the core. It loads and saves both settings stores, handles settings from newer versions, owns the status and its listeners, and starts and stops the Sync hooks and the features. Everything Obsidian-specific comes in through a `Host`, so it runs against the real app and the test fakes alike.
+- `src/sync/`: the only code that touches Sync's internals.
+  - `hooks.ts`: the Sync types, the shape check and `SyncHooks`, which installs the hooks and runs the features (see Hooks).
+  - `around.ts`: stacking-safe method patching.
+- `src/features/tag-blocking/`: tag blocking, the first feature. `tag-blocking.ts` keeps the manifests, the blocked set, holds and pending paths, and removes unprotected copies. `manifest.ts` is the manifest format, `tags.ts` tag matching.
+- `src/settings.ts` and `src/migrations/`: both settings stores, versioned as a whole for every feature. `src/settings-tab.ts`: the settings tab.
 
 ## Manifests
 
@@ -28,16 +38,22 @@ Deleting a blocked path locally is safe: Sync's filter rejects the path, so the 
 
 ## Hooks
 
-sync-privacy replaces four properties on the Sync plugin instance and restores them on unload:
+`SyncHooks` (`src/sync/hooks.ts`) patches four methods of the Sync plugin instance. Features never patch Sync themselves; they register with the hooks:
 
-| Hook | Does |
-|---|---|
-| `filter._allowSyncFile` | Returns false for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. |
-| `_sync` (one Sync step) | Before: moves queued manifest downloads to the front, drops cached filter results for held and pending paths, releases holds. After: re-reads manifests whose server record changed, recomputes the blocked set, re-filters if it changed. |
-| `saveData` | While blocking is active, the saved `pause` is always true. |
-| `setPause` | Records the user's own pause choice in local storage. |
+| Hook | Does | Tag blocking's part |
+|---|---|---|
+| `filter._allowSyncFile` | Asks each feature's `allow(path, folder)`: `false` blocks the path, `undefined` has no opinion. Any `false` wins; otherwise Sync's own filter decides. | False for blocked paths, and for held or pending paths unless a download for that path is queued. Manifests always pass. |
+| `_sync` (one Sync step) | Runs each feature's `beforeStep()`, the step, then each `afterStep()`. Sync runs another step when its own step or any `afterStep()` asks. | Before: moves queued manifest downloads to the front, drops cached filter results for held and pending paths, releases holds. After: re-reads manifests whose server record changed, recomputes the blocked set, re-filters if it changed. |
+| `saveData` | While any feature's `needsFailClosed()` is true, the saved `pause` is always true. | Needs fail-closed while the block list is set. |
+| `setPause` | Records the user's own pause choice in local storage. | |
 
-**All changes to the blocked set go through Sync's own `changeFilter`.** It queues newly allowed files for download at the front of the queue. Otherwise Sync's next step would find a remote file that is missing locally and now allowed, treat it as a local deletion and delete it on the server. Holds and pending paths only ever keep local changes back, so releasing them needs no re-queueing.
+A feature also gives `release()`, called inside the final `changeFilter` when the plugin is disabled, to drop everything it blocks. The hooks also own finding Sync, the shape check, waiting for `dataLoaded`, and pausing and resuming Sync (see Fail closed).
+
+**The patches stack with other plugins'.** They are installed with `around` (`src/sync/around.ts`), modelled on `monkey-around`, which Tag Wrangler and many other plugins use. Each patch wraps the method that is there when it is installed. Unloading removes a patch that is still outermost; a patch another plugin has wrapped since becomes a pass-through instead, so the other plugin's patch keeps working, and it takes itself out once it is outermost again. Sync's own methods return only when every patch is gone. Two differences from `monkey-around` keep the filter path short: an inherited method is captured once at install time instead of being looked up on the prototype on every call, and wrappers don't inherit the wrapped function's properties.
+
+The filter path allocates nothing: the hooks walk the features that have an `allow` with an index loop.
+
+**All changes to the blocked set go through Sync's own `changeFilter`**, through `SyncHooks.refilter(fn)`. It queues newly allowed files for download at the front of the queue. Otherwise Sync's next step would find a remote file that is missing locally and now allowed, treat it as a local deletion and delete it on the server. Holds and pending paths only ever keep local changes back, so releasing them needs no re-queueing.
 
 ## Order of manifest and note
 
@@ -48,17 +64,46 @@ sync-privacy replaces four properties on the Sync plugin instance and restores t
 
 - **Startup**: while blocking is active, Sync's saved state always says paused. On startup Sync (a core plugin) therefore stays paused until sync-privacy has loaded, waited for Sync to load its saved state (`dataLoaded`), installed its hooks and read the manifests. Only then does it resume Sync, unless the user had paused it. If the plugin is missing or crashed, Sync simply stays paused.
 - **Unexpected internals**: if any hooked internal is missing or has the wrong type, no hooks are installed and a blocking device keeps Sync paused. The notice names what is missing.
+- **Per-device settings from a newer version**: no hooks are installed and Sync is paused, whether or not the device blocks (see Settings).
 - **Unload**: when a plugin is disabled or uninstalled, Obsidian removes it from `enabledPlugins` before unloading it, but not on reload or quit. On a disable, sync-privacy re-allows everything through `changeFilter`, so Sync downloads the blocked notes, and saves the real pause state. On any other unload it pauses Sync in memory before removing its hooks.
 
 ## Settings
 
-- **Tracked tags**: synced, in the plugin's `data.json`.
+- **Synced**, in the plugin's `data.json`: the tracked tags.
 - **Local storage** (per vault and device): the block list, whether local edits are protected, the device id, the user's pause choice and the last readable manifests.
+
+`src/settings.ts` owns both shapes, their defaults and their versions.
+
+### Versions and migrations
+
+- **Both stores carry a version**: `version` in `data.json`, `sync-privacy:version` in local storage. Missing means version 0, the first, unversioned shape.
+- **Migrations:** one file per migration in `src/migrations/`, each `{to, description, migrate}`, with its own test in `test/migrations/`. `src/migrations/index.ts` lists them in order, and the current version is the number of migrations. A migration keeps the meaning of the settings and the keys it doesn't know.
+- **Load:** migrate what was stored, then fill in defaults for missing keys. Unknown keys are kept. Migrating first means a migration sees exactly what was stored, not defaults of a later shape.
+  - Loading `data.json` never writes it. Its migrations run again on every load until the next save writes the current version, so an update doesn't make every device rewrite the file and sync it to the others.
+  - Loading local storage writes only its version key.
+- **Save:** read `data.json` again, migrate it, overwrite only the keys this device changed, and write the result with the current version. Settings Sync brought in the meantime and keys this version doesn't know survive. Loads and saves are queued, so they never interleave. Obsidian's API has no compare-and-swap, so a change written by Sync between that read and the write can still be lost; the window is one read and one write.
+- **External changes:** Obsidian calls `onExternalSettingsChange` when `data.json` changes on disk. The engine loads and migrates it again (`reloadSettings`) and applies changed tracked tags by rebuilding its manifest. An unreadable file, for example half-written, is ignored; the complete write triggers another call.
+- **`data.json` from a newer version** (a higher version, or one that isn't a number): read as far as understood, never written. The user is told once in a notice, and the settings tab locks the tracked tags with the reason. A save re-reads the file first, so it also writes nothing when a newer file arrived after loading.
+- **Local storage from a newer version:** fail closed, as with unexpected Sync internals. A newer version may keep the block list elsewhere, and reading only today's keys could then show an empty block list and download blocked notes. No hooks are installed, Sync is paused, nothing is read from or written to local storage, and the notice and Status say why.
+- **For future versions:** an older device reads `trackedTags` from newer settings. Keep it a list of tags to track: a newer version that drops or renames it would make older writers rebuild their manifests without those tags, unblocking the notes elsewhere.
+
+### Settings tab
+
+The settings tab (`src/settings-tab.ts`) uses Obsidian's declarative settings API (`getSettingDefinitions()`, 1.13+), so its settings appear in the settings search:
+
+- **Protect locally edited files** is a `toggle` control. The tab's `getControlValue`/`setControlValue` map it to the engine, since the value is in local storage, not `data.json`.
+- **Tracked tags and the block list** are `render` rows: a text field and an **Apply** button. A text being typed is kept on the tab, not only in the DOM, so a re-render doesn't lose it.
+  - Each row also subscribes to status: while its settings come from a newer version, its field and button are disabled and the reason shows under it. The protect toggle shows a notice instead of changing.
+- **Status rows update live.** The engine's `onChange(listener)` calls its listeners when `status()` changes, at most once per 500 ms. Each status row subscribes in its `render` callback, updates its own DOM in place, and returns the unsubscribe as the row's cleanup. Obsidian runs that cleanup when the row is re-rendered, the tab is switched or the settings are closed. The tab never calls `update()` for status, because that re-renders every `render` row, including a text field being typed in.
+- **Notices**: confirmations after **Apply** time out. The engine's own notices are failures, so they stay until clicked.
 
 Tracked tags and the block list apply on a button, not per keystroke: an intermediate value while typing would unblock notes.
 
 ## Testing
 
+- `test/sync/` tests `around` (stacking, removal in every order) and `SyncHooks` against the fake Sync, including another plugin's patches made after ours that must keep working when sync-privacy unloads.
 - `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. Like the real client, it records `synchash` on upload and download and keeps its local file records across restarts. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
-- `test/requirements.test.ts` covers FR-1 to FR-17 with several fake devices sharing one fake server.
-- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault.
+- `test/requirements.test.ts` covers FR-1 to FR-19 with several fake devices sharing one fake server.
+- `test/settings.test.ts` covers loading, saving and versions of both stores; `test/migrations/` has one test per migration.
+- `scripts/fuzz.ts` (`npm run fuzz`) runs random operations across three fake devices and checks the safety invariants after every step: no note is ever deleted on the server, no tagged version reaches the blocking device, and nothing written on the blocking device is lost.
+- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault. It also checks settings saves, external changes and newer settings through the real `loadData`/`saveData`.

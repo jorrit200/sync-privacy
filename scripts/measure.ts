@@ -5,10 +5,10 @@
 
 import { World, note, tick } from "../test/harness.ts";
 import { SyncPrivacy } from "../src/engine.ts";
-import { encodePath, serialize, type Entries } from "../src/manifest.ts";
+import { encodePath, serialize, type Entries } from "../src/features/tag-blocking/manifest.ts";
 
 const json = process.argv.includes("--json");
-const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)]!;
+const median = (xs: number[]) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
 const results: Record<string, string> = {};
 const pathOf = (i: number) => `notes/${i % 50}/note ${i}.md`;
 
@@ -27,7 +27,7 @@ async function device(n: number, tracked: number, extra: Map<string, string> = n
 
 function start(d: Awaited<ReturnType<typeof device>>, debounceMs?: number) {
   const engine = new SyncPrivacy({
-    app: d.app as never,
+    app: d.app,
     loadSettings: async () => ({ trackedTags: ["personal"] }),
     saveSettings: async () => {},
     notify: () => {},
@@ -76,7 +76,7 @@ function start(d: Awaited<ReturnType<typeof device>>, debounceMs?: number) {
 {
   const d = await device(10_000, 1000);
   const engine = await start(d, 0);
-  const e = engine as unknown as { rebuildOwn(): void; expectedOwnText(): string };
+  const e = (engine as unknown as { tagBlocking: { rebuildOwn(): void; expectedOwnText(): string } }).tagBlocking;
   const runs: number[] = [];
   for (let r = 0; r < 5; r++) {
     const t0 = performance.now();

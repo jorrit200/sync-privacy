@@ -39,7 +39,7 @@ export function hashOf(content: string): string {
 
 /** The remote vault. Keeps every version of every path, in push order. */
 export class FakeServer {
-  files: Record<string, ServerFile> = Object.create(null);
+  files = Object.create(null) as Record<string, ServerFile>;
   contents = new Map<number, string>();
   /** Every push, in order, for asserting upload order. */
   log: ServerFile[] = [];
@@ -104,7 +104,7 @@ export class FakeFilter {
 
   allowSyncFile(path: string, folder: boolean): boolean {
     const c = this.filterCache;
-    return Object.hasOwn(c, path) ? c[path]! : (c[path] = this._allowSyncFile(path, folder));
+    return Object.hasOwn(c, path) ? c[path] : (c[path] = this._allowSyncFile(path, folder));
   }
 
   _allowSyncFile(path: string, folder: boolean): boolean {
@@ -117,7 +117,7 @@ export class FakeFilter {
   changeFilter(serverFiles: Record<string, ServerFile>, fn: (f: FakeFilter) => void): ServerFile[] {
     const before: ServerFile[] = [];
     for (const k in serverFiles) {
-      const f = serverFiles[k]!;
+      const f = serverFiles[k];
       if (!this.allowSyncFile(f.path, f.folder)) before.push(f);
     }
     fn(this);
@@ -152,9 +152,9 @@ export class FakeSync {
   disk: SyncDisk;
   filter: FakeFilter;
   pause = false;
-  serverFiles: Record<string, ServerFile> = Object.create(null);
+  serverFiles = Object.create(null) as Record<string, ServerFile>;
   newServerFiles: ServerFile[] = [];
-  localFiles: Record<string, LocalFile> = Object.create(null);
+  localFiles = Object.create(null) as Record<string, LocalFile>;
   syncLog: { info: string; file: string }[] = [];
   /** The persisted state, as the next app start will load it. */
   persisted: SyncData | null = null;
@@ -204,7 +204,7 @@ export class FakeSync {
 
   setPause(p: boolean): void {
     this.pause = p;
-    this.saveData();
+    void this.saveData();
   }
 
   changeFilter(fn: (f: FakeFilter) => void): void {
@@ -216,7 +216,7 @@ export class FakeSync {
     this.changeFilter((f) => {
       f.ignoreFolders = folders;
     });
-    this.saveData();
+    void this.saveData();
   }
 
   async saveData(): Promise<void> {
@@ -258,7 +258,7 @@ export class FakeSync {
     const { localFiles: r, serverFiles: n, newServerFiles: a, filter: l } = this;
 
     if (a.length > 0) {
-      const y = a[0]!;
+      const y = a[0];
       const k = y.path;
       const E = n[k];
       const x = r[k];
@@ -270,7 +270,7 @@ export class FakeSync {
       };
       if (!l.allowSyncFile(k, y.folder)) return accept();
       if (x && !y.deleted && x.hash === y.hash) return accept();
-      for (let m = 1; m < a.length; m++) if (a[m]!.path === k) return accept(true);
+      for (let m = 1; m < a.length; m++) if (a[m].path === k) return accept(true);
       if (!x) {
         if (y.deleted) return accept();
         this.log("Downloading", k);
@@ -305,7 +305,7 @@ export class FakeSync {
 
     let f: ServerFile | null = null;
     for (const v in n) {
-      const y = n[v]!;
+      const y = n[v];
       if (Object.hasOwn(r, v)) continue;
       if (y.deleted) {
         delete n[v];
@@ -323,7 +323,7 @@ export class FakeSync {
 
     let b: LocalFile | null = null;
     for (const v in r) {
-      const y = r[v]!;
+      const y = r[v];
       const k = n[v];
       if (k && !k.deleted && y.hash === k.hash) continue;
       if (!l.allowSyncFile(v, y.folder)) continue;
@@ -331,8 +331,8 @@ export class FakeSync {
     }
     if (b) {
       this.log("Uploading file", b.path);
-      n[b.path] = this.server.push(this, b.path, this.disk.read(b.path)!, false);
-      b.synchash = n[b.path]!.hash;
+      n[b.path] = this.server.push(this, b.path, this.disk.read(b.path), false);
+      b.synchash = n[b.path].hash;
       void this.saveData();
       return true;
     }
