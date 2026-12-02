@@ -196,6 +196,11 @@ export class SyncPrivacy {
     void this.hooks.sync!.requestSync();
   }
 
+  /** The notes switching protection off would remove from this device right away (FR-18). */
+  removableIfUnprotected(): Promise<string[]> {
+    return this.tagBlocking.removableIfUnprotected();
+  }
+
   async setProtectLocal(protect: boolean): Promise<void> {
     if (this.localNewer) return;
     this.tagBlocking.setProtectLocal(protect);

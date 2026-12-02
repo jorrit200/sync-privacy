@@ -218,6 +218,22 @@ export class TagBlocking implements SyncFeature {
     this.refilter();
   }
 
+  /**
+   * The notes switching protection off would remove right away (FR-18): blocked
+   * when unprotected, present here, neither held nor pending, and with their
+   * content on the server. Sorted. Removes nothing.
+   */
+  async removableIfUnprotected(): Promise<string[]> {
+    if (!this.active) return [];
+    const out: string[] = [];
+    for (const p of [...this.computeBlocked(false)].sort()) {
+      if (!this.app.vault.getAbstractFileByPath(p) || this.pending.has(p) || this.held.has(p)) continue;
+      const hash = await this.hashFile(p);
+      if (hash && this.onServer(p, hash)) out.push(p);
+    }
+    return out;
+  }
+
   /** Deletes local copies of blocked notes. Sync doesn't propagate these deletions. */
   async removeExistingCopies(): Promise<string[]> {
     if (!this.hooked) return [];
