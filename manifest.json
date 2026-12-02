@@ -3,7 +3,7 @@
   "name": "Sync Privacy",
   "version": "0.0.0",
   "minAppVersion": "1.15.1",
-  "description": "Keep notes with chosen tags off chosen devices when using Obsidian Sync.",
+  "description": "Keep notes with chosen tags off chosen devices when using Sync.",
   "author": "jorrit200",
   "isDesktopOnly": false
 }
