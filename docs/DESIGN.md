@@ -55,6 +55,13 @@ sync-privacy replaces four properties on the Sync plugin instance and restores t
 - **Tracked tags**: synced, in the plugin's `data.json`.
 - **Local storage** (per vault and device): the block list, whether local edits are protected, the device id, the user's pause choice and the last readable manifests.
 
+The settings tab (`src/settings-tab.ts`) uses Obsidian's declarative settings API (`getSettingDefinitions()`, 1.13+), so its settings appear in the settings search:
+
+- **Protect locally edited files** is a `toggle` control. The tab's `getControlValue`/`setControlValue` map it to the engine, since the value is in local storage, not `data.json`.
+- **Tracked tags and the block list** are `render` rows: a text field and an **Apply** button. A text being typed is kept on the tab, not only in the DOM, so a re-render doesn't lose it.
+- **Status rows update live.** The engine's `onChange(listener)` calls its listeners when `status()` changes, at most once per 500 ms. Each status row subscribes in its `render` callback, updates its own DOM in place, and returns the unsubscribe as the row's cleanup. Obsidian runs that cleanup when the row is re-rendered, the tab is switched or the settings are closed. The tab never calls `update()` for status, because that re-renders every `render` row, including a text field being typed in.
+- **Notices**: confirmations after **Apply** time out. The engine's own notices are failures, so they stay until clicked.
+
 Tracked tags and the block list apply on a button, not per keystroke: an intermediate value while typing would unblock notes.
 
 ## Testing

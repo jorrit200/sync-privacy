@@ -36,17 +36,22 @@ Then enable **Sync Privacy** under Settings → Community plugins.
 
 ## Use
 
-In Settings → Sync Privacy:
+In Settings → Sync Privacy, under **Blocking**:
 
-- **Tracked tags**: for example `personal`. Press Apply.
-- **Block on this device**: only on the device that should not receive those notes. Press Apply.
+- **Tracked tags**: for example `personal`. Press **Apply**.
+- **Block on this device**: only on the device that should not receive those notes. Press **Apply**.
   - On a new device, set the block list *before* connecting it to Sync. Otherwise Sync may download everything first.
 - **Protect locally edited files** (on by default, per device):
   - **On:** notes you write or edit on this device stay here, even with a blocked tag.
   - **Off:** this device keeps no blocked notes. Notes written here are uploaded first, then removed locally once the server has their latest version. Blocked copies from before are removed too. A copy with edits the server never got is kept and listed under Status.
-- **Status**:
-  - how many notes are blocked on this device;
-  - which blocked notes are still here from before. These local copies are frozen: neither updated nor uploaded. You can delete them, which removes only the local copies, including any edits made here.
+**Status** updates live while the settings are open:
+
+- **Sync hooks**: whether the plugin is active, or why not.
+- **Blocked notes**: how many notes are blocked on this device.
+- **Manifests**: when this device last read or wrote one, and the path of its own.
+- **Blocked notes still on this device**: blocked notes that were here from before. These local copies are frozen: neither updated nor uploaded. **Remove local copies** deletes only these copies, including any edits made here.
+
+The settings also show up in Obsidian's settings search.
 
 What to expect:
 
@@ -67,6 +72,7 @@ What to expect:
 ```sh
 npm test            # unit and requirement tests against a fake Obsidian and fake Sync
 npm run typecheck
+npm run lint        # ESLint with Obsidian's official rules (eslint-plugin-obsidianmd)
 npm run measure     # NFR measurements
 npm run build       # dist/main.js
 npm run test:sync   # end-to-end against real Obsidian Sync (see below)
