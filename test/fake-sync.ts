@@ -24,6 +24,8 @@ export interface LocalFile {
   size: number;
   mtime: number;
   folder: boolean;
+  /** Hash of the content last exchanged with the server, set on upload and download. */
+  synchash: string;
 }
 
 export function hashOf(content: string): string {
@@ -131,6 +133,8 @@ export interface SyncData {
   pause: boolean;
   remote: Record<string, ServerFile>;
   pending: ServerFile[];
+  /** Like the real client, local file records (with synchash) survive a restart. */
+  local: Record<string, LocalFile>;
   ignoreFolders: string[];
 }
 
@@ -167,6 +171,7 @@ export class FakeSync {
     if (data) {
       this.pause = data.pause;
       this.serverFiles = structuredClone(data.remote);
+      this.localFiles = structuredClone(data.local);
       this.newServerFiles = structuredClone(data.pending);
       this.filter.ignoreFolders = [...data.ignoreFolders];
       this.persisted = structuredClone(data);
@@ -191,7 +196,8 @@ export class FakeSync {
     for (const path of this.disk.list()) {
       seen.add(path);
       const content = this.disk.read(path)!;
-      this.localFiles[path] = { path, hash: hashOf(content), size: content.length, mtime: Date.now(), folder: false };
+      const synchash = this.localFiles[path]?.synchash ?? "";
+      this.localFiles[path] = { path, hash: hashOf(content), size: content.length, mtime: Date.now(), folder: false, synchash };
     }
     for (const p in this.localFiles) if (!seen.has(p)) delete this.localFiles[p];
   }
@@ -219,6 +225,7 @@ export class FakeSync {
       pause: this.pause,
       remote: this.serverFiles,
       pending: this.newServerFiles,
+      local: this.localFiles,
       ignoreFolders: this.filter.ignoreFolders,
     });
   }
@@ -231,6 +238,13 @@ export class FakeSync {
     } finally {
       this.syncing = false;
     }
+  }
+
+  private download(path: string, file: ServerFile): void {
+    this.disk.write(path, this.server.pull(file.uid));
+    const content = this.disk.read(path)!;
+    const h = hashOf(content);
+    this.localFiles[path] = { path, hash: h, size: content.length, mtime: Date.now(), folder: false, synchash: h };
   }
 
   private log(info: string, file: string): void {
@@ -260,7 +274,7 @@ export class FakeSync {
       if (!x) {
         if (y.deleted) return accept();
         this.log("Downloading", k);
-        this.disk.write(k, this.server.pull(y.uid));
+        this.download(k, y);
         return accept();
       }
       if (y.deleted) {
@@ -273,7 +287,7 @@ export class FakeSync {
       if (E && x.hash === E.hash) {
         // Unchanged locally since the last sync: take the remote version.
         this.log("Downloading", k);
-        this.disk.write(k, this.server.pull(y.uid));
+        this.download(k, y);
         return accept();
       }
       if (E && y.hash === E.hash) {
@@ -283,7 +297,7 @@ export class FakeSync {
       }
       // Changed on both sides. The real app merges markdown; remote wins here.
       this.log("Downloading", k);
-      this.disk.write(k, this.server.pull(y.uid));
+      this.download(k, y);
       return accept();
     }
 
@@ -318,6 +332,7 @@ export class FakeSync {
     if (b) {
       this.log("Uploading file", b.path);
       n[b.path] = this.server.push(this, b.path, this.disk.read(b.path)!, false);
+      b.synchash = n[b.path]!.hash;
       void this.saveData();
       return true;
     }

@@ -66,7 +66,8 @@ interface SyncLike {
   };
   serverFiles: Record<string, ServerFileLike>;
   newServerFiles: ServerFileLike[];
-  localFiles: Record<string, { hash: string }>;
+  /** `hash` is cleared when the file changes; `synchash` is the content last exchanged with the server. */
+  localFiles: Record<string, { hash: string; synchash?: string }>;
   changeFilter(fn: (filter: unknown) => void): void;
   setPause(pause: boolean): void;
   saveData(): Promise<void>;
@@ -83,6 +84,8 @@ export interface Host {
   loadSettings(): Promise<Partial<Settings> | null>;
   saveSettings(settings: Settings): Promise<void>;
   notify(message: string): void;
+  /** Hash of a file's current content, as Sync computes it (SHA-256 hex of its bytes), or null if unreadable. */
+  hashFile(path: string): Promise<string | null>;
   /** Delay before writing the manifest after a change. Default 300 ms. */
   debounceMs?: number;
 }
@@ -98,6 +101,8 @@ export interface Status {
   blockedCount: number;
   /** Blocked notes that are still present on this device. */
   existingCopies: string[];
+  /** Notes written here stay here (FR-18). */
+  protectLocal: boolean;
   /** When this device last read or wrote a manifest (ms since epoch), or null. */
   manifestUpdated: number | null;
   manifestPath: string;
@@ -136,6 +141,7 @@ export class SyncPrivacy {
   private settings: Settings = { trackedTags: [] };
   private blockList: string[] = [];
   private userPaused = false;
+  private protectLocal = true;
 
   /** This device's notes carrying tracked tags: path -> tracked tags. */
   private own = new Map<string, Set<string>>();
@@ -166,6 +172,8 @@ export class SyncPrivacy {
   private timers = new Set<ReturnType<typeof setTimeout>>();
   private writeTimer: ReturnType<typeof setTimeout> | null = null;
   private internalPause = false;
+  private removing = false;
+  private removeAgain = false;
 
   constructor(host: Host) {
     this.host = host;
@@ -289,6 +297,14 @@ export class SyncPrivacy {
     void this.sync!.requestSync();
   }
 
+  async setProtectLocal(protect: boolean): Promise<void> {
+    this.protectLocal = protect;
+    this.app.saveLocalStorage(LS + "protectLocal", protect);
+    if (!this.hooked) return;
+    this.refilter();
+    void this.sync!.requestSync();
+  }
+
   async setTrackedTags(tags: string[]): Promise<void> {
     this.settings = { trackedTags: normalizeTags(tags) };
     await this.host.saveSettings(this.settings);
@@ -307,6 +323,7 @@ export class SyncPrivacy {
       trackedTags: [...this.settings.trackedTags],
       blockedCount: this.blocked.size,
       existingCopies,
+      protectLocal: this.protectLocal,
       manifestUpdated: this.manifestUpdated,
       manifestPath: this.manifestPath,
     };
@@ -339,6 +356,7 @@ export class SyncPrivacy {
     const bl = a.loadLocalStorage(LS + "blockList");
     this.blockList = Array.isArray(bl) ? normalizeTags(bl) : [];
     this.userPaused = a.loadLocalStorage(LS + "userPaused") === true;
+    this.protectLocal = a.loadLocalStorage(LS + "protectLocal") !== false;
     const others = a.loadLocalStorage(LS + "manifests");
     if (others && typeof others === "object")
       for (const [p, e] of Object.entries(others)) this.others.set(p, entriesFromJSON(e));
@@ -461,7 +479,41 @@ export class SyncPrivacy {
     sync.changeFilter(() => {
       this.blocked = this.computeBlocked();
     });
+    void this.removeUnprotected();
     return sync.newServerFiles.length !== before;
+  }
+
+  /**
+   * Unprotected (FR-18): removes blocked notes present here, but only when their
+   * content is on the server. Blocked paths are filtered out, so Sync keeps the
+   * deletion local.
+   */
+  private async removeUnprotected(): Promise<void> {
+    if (this.protectLocal || !this.active) return;
+    if (this.removing) {
+      this.removeAgain = true;
+      return;
+    }
+    this.removing = true;
+    try {
+      do {
+        this.removeAgain = false;
+        for (const p of [...this.blocked]) {
+          if (this.protectLocal || !this.active) return;
+          if (!this.app.vault.getAbstractFileByPath(p) || this.pending.has(p) || this.held.has(p)) continue;
+          const hash = await this.host.hashFile(p);
+          const f = this.app.vault.getAbstractFileByPath(p);
+          // Re-check after the await: a change since then makes the file pending.
+          if (!hash || !f || !this.blocked.has(p) || this.pending.has(p) || this.held.has(p)) continue;
+          const server = this.sync!.serverFiles[p];
+          const synced = this.sync!.localFiles[p]?.synchash;
+          if (!((server && !server.deleted && server.hash === hash) || (synced && synced === hash))) continue;
+          await this.app.vault.delete(f, true);
+        }
+      } while (this.removeAgain);
+    } finally {
+      this.removing = false;
+    }
   }
 
   private computeBlocked(): Set<string> {
@@ -474,13 +526,19 @@ export class SyncPrivacy {
     }
     // Notes written here sync normally: tagged in this device's own copy, and not
     // on the server yet or last uploaded from here. A tagged copy downloaded from
-    // elsewhere (e.g. while the plugin was disabled) stays blocked.
+    // elsewhere (e.g. while the plugin was disabled) stays blocked. Unprotected
+    // (FR-18), a note written here is exempt only until the server has its
+    // latest version; Sync clears localFiles' hash when a file changes.
     const server = this.sync?.serverFiles ?? {};
+    const local = this.sync?.localFiles ?? {};
     const me = this.sync?.deviceName;
     for (const [p, tags] of this.own) {
       if (!out.has(p) || ![...tags].some(matches)) continue;
       const f = server[p];
-      if (!f || f.deleted || (me && f.device === me)) out.delete(p);
+      const writtenHere = !f || f.deleted || (me && f.device === me);
+      if (!writtenHere) continue;
+      const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p]!.hash === f.hash;
+      if (this.protectLocal || !uploaded) out.delete(p);
     }
     for (const p of this.releasing) out.delete(p);
     for (const p of out) if (isManifest(p)) out.delete(p);

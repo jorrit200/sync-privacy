@@ -68,7 +68,7 @@ before(async () => {
   }
   await until("plugins hooked", async () => [await status(HOME), await status(WORK)], (s) => s.every((x) => x.hooked));
   await evalIn(HOME, `await e.setTrackedTags([${JSON.stringify(P)}]);await e.setBlockList([])`);
-  await evalIn(WORK, `await e.setTrackedTags([${JSON.stringify(P)}]);await e.setBlockList([${JSON.stringify(P)}])`);
+  await evalIn(WORK, `await e.setTrackedTags([${JSON.stringify(P)}]);await e.setBlockList([${JSON.stringify(P)}]);await e.setProtectLocal(true)`);
   await idle(HOME);
   await idle(WORK);
 });
@@ -166,4 +166,30 @@ test("a tagged note written on the blocking device uploads and keeps syncing fro
   await write(WORK, p, note([P], "edited at work"));
   await until("home gets the edit", () => read(HOME, p), (c) => c === note([P], "edited at work"));
   assert.ok(!(await status(WORK)).existingCopies.includes(p));
+});
+
+test("unprotected: notes written here upload, then are removed locally only, and so are old copies", async () => {
+  const mine = path("unprotected-mine");
+  const old = path("unprotected-old");
+  await write(HOME, old, note([], "plain"));
+  await until("work gets the plain note", () => read(WORK, old), (c) => c !== null);
+  await write(HOME, old, note([P], "private"));
+  await idle(HOME);
+  await until("old copy listed", () => status(WORK), (s) => s.existingCopies.includes(old));
+  try {
+    await evalIn(WORK, "await e.setProtectLocal(false)");
+    await until("old copy removed", () => read(WORK, old), (c) => c === null);
+    await write(WORK, mine, note([P], "written at work"));
+    await until("home gets it", () => read(HOME, mine), (c) => c === note([P], "written at work"));
+    await until("removed on work", () => read(WORK, mine), (c) => c === null);
+    await idle(WORK);
+    await idle(HOME);
+    assert.equal(await read(HOME, mine), note([P], "written at work"));
+    assert.equal(await read(HOME, old), note([P], "private"));
+    assert.ok(await serverHas(HOME, mine));
+    assert.ok(await serverHas(HOME, old));
+    assert.equal(await read(WORK, mine), null);
+  } finally {
+    await evalIn(WORK, "await e.setProtectLocal(true)");
+  }
 });

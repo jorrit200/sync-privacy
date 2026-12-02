@@ -12,9 +12,21 @@ export default class SyncPrivacyPlugin extends Plugin {
       loadSettings: async () => (await this.loadData()) as Partial<Settings> | null,
       saveSettings: (s) => this.saveData(s),
       notify: (m) => new Notice(m, 0),
+      hashFile: (p) => this.hashFile(p),
     });
     this.addSettingTab(new SyncPrivacySettingTab(this.app, this));
     this.app.workspace.onLayoutReady(() => void this.engine.start());
+  }
+
+  /** SHA-256 hex of the file's bytes, the hash Obsidian Sync uses. */
+  private async hashFile(path: string): Promise<string | null> {
+    try {
+      const data = await this.app.vault.adapter.readBinary(path);
+      const digest = await crypto.subtle.digest("SHA-256", data);
+      return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, "0")).join("");
+    } catch {
+      return null;
+    }
   }
 
   onunload(): void {
@@ -100,6 +112,21 @@ class SyncPrivacySettingTab extends PluginSettingTab {
           }),
       );
 
+    new Setting(containerEl)
+      .setName("Protect locally edited files")
+      .setDesc(
+        "Notes written or edited on this device stay here even when they carry a blocked tag. " +
+          "Switching off will remove files locally, even if they were edited locally: once the server has their latest version. " +
+          "Only this device: never synced.",
+      )
+      .addToggle((t) =>
+        t.setValue(s.protectLocal).onChange(async (v) => {
+          await engine.setProtectLocal(v);
+          new Notice(v ? "sync-privacy: notes edited here stay here." : "sync-privacy: blocked notes are removed from this device once they're on the server.");
+          this.display();
+        }),
+      );
+
     containerEl.createEl("h3", { text: "Status" });
     const when = s.manifestUpdated ? new Date(s.manifestUpdated).toLocaleString() : "never";
     containerEl.createEl("p", {
@@ -110,7 +137,8 @@ class SyncPrivacySettingTab extends PluginSettingTab {
       .setName("Blocked notes still on this device")
       .setDesc(
         s.existingCopies.length
-          ? `${s.existingCopies.length}: ${s.existingCopies.join(", ")}. Removing them deletes only the copies on this device.`
+          ? `${s.existingCopies.length}: ${s.existingCopies.join(", ")}. Removing them deletes only the copies on this device, ` +
+            "including edits made here that never reached the server."
           : "None.",
       )
       .addButton((b) =>

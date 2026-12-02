@@ -4,7 +4,7 @@
 
 import { SyncPrivacy } from "../src/engine.ts";
 import { FakeApp } from "./fake-obsidian.ts";
-import { FakeServer } from "./fake-sync.ts";
+import { FakeServer, hashOf } from "./fake-sync.ts";
 
 export type PluginState = "enabled" | "missing" | "crashed";
 
@@ -49,6 +49,10 @@ export class Device {
         this.settings = structuredClone(s);
       },
       notify: (m: string) => this.notices.push(m),
+      hashFile: async (p: string) => {
+        const c = this.files.get(p);
+        return c === undefined ? null : hashOf(c);
+      },
       debounceMs: 0,
     });
     await this.engine.start();

@@ -41,15 +41,18 @@ In Settings → Sync Privacy:
 - **Tracked tags**: for example `personal`. Press Apply.
 - **Block on this device**: only on the device that should not receive those notes. Press Apply.
   - On a new device, set the block list *before* connecting it to Sync. Otherwise Sync may download everything first.
+- **Protect locally edited files** (on by default, per device):
+  - **On:** notes you write or edit on this device stay here, even with a blocked tag.
+  - **Off:** this device keeps no blocked notes. Notes written here are uploaded first, then removed locally once the server has their latest version. Blocked copies from before are removed too. A copy with edits the server never got is kept and listed under Status.
 - **Status**:
   - how many notes are blocked on this device;
-  - which blocked notes are still here from before. These local copies are frozen: neither updated nor uploaded. You can delete them, which removes only the local copies.
+  - which blocked notes are still here from before. These local copies are frozen: neither updated nor uploaded. You can delete them, which removes only the local copies, including any edits made here.
 
 What to expect:
 
 - **Tagging a note** lists it in that device's manifest within a second. The note itself is uploaded only after the manifest.
 - **Removing a tag, or removing a tag from the block list**, makes the blocking device download the note.
-- **Notes you write on the blocking device** itself sync normally, even with a blocked tag.
+- **Notes you write on the blocking device** itself sync normally, even with a blocked tag, while local edits are protected. Unprotected, they disappear from it moments after they're uploaded and another device has listed them.
 - **Sync on a blocking device starts paused** and resumes once the plugin has loaded. If the plugin is missing or Sync looks different after an Obsidian update, Sync stays paused, so nothing is downloaded or deleted. Disabling the plugin in settings downloads the blocked notes and turns this off.
 
 ## Limits
