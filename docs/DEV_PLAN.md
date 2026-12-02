@@ -41,6 +41,7 @@ Done when:
 - **Tests:**
   - Requirement tests fake the version through the harness's host: an unverified version stays paused until accepted, also against Sync's own resume; an accepted version persists across restarts; a non-blocking device keeps running and is warned once; the guard follows the block list; disabling while held runs Sync.
   - The confirmation count is a requirement test on the engine.
+  - The general randomised run also restarts the blocking device on unverified versions, tries Sync's own resume while held, and accepts versions, under the same invariant (no remote deletion). It reports how many steps the guard held Sync, so a run that never exercised it shows.
   - Real Sync: a test replaces the running engine with one whose host reports an unverified version, checks Sync stays paused and nothing arrives, presses the settings button, and checks Sync resumes. Another test drives the protect toggle in the settings tab: Cancel keeps it on, "Remove them" switches it off.
 
 ## Steps
@@ -50,6 +51,6 @@ Done when:
 3. [x] Version guard in the hook layer, local storage keys, and the host's `appVersion`.
 4. [x] Settings: version status and resume button.
 5. [x] Confirmation modal for the protect switch.
-6. [ ] Real-Sync tests for both.
+6. [x] Real-Sync tests for both.
 7. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
 8. [ ] Docs, remove plan.
