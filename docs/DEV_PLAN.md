@@ -35,7 +35,7 @@ More privacy features are planned, and they'll add settings. Without a version, 
 0. [x] Randomised safety runs as `npm run fuzz` (`scripts/fuzz.ts`), so every phase can run them.
 1. [x] Requirement for versioned settings.
 2. [x] Requirement tests (failing).
-3. [ ] `src/settings.ts` with shapes, defaults and the migration runner; the first migrations.
+3. [x] `src/settings.ts` with shapes, defaults and the migration runner; the first migrations.
 4. [ ] Engine and plugin use it for load, save and external changes.
 5. [ ] Newer-version handling: synced settings read-only, local storage fails closed, each with a notice.
 6. [ ] Settings tab shows read-only tracked tags and the reason.
