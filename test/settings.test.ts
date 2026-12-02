@@ -107,6 +107,20 @@ test("settings: malformed per-device settings read as defaults", () => {
     [LOCAL_KEYS.protectLocal, "no"],
     [LOCAL_KEYS.userPaused, 1],
     [LOCAL_KEYS.manifests, []],
+    [LOCAL_KEYS.acceptedVersions, "1.16.0"],
+    [LOCAL_KEYS.versionWarned, 1],
   ]);
   assert.deepEqual(readLocal(s), LOCAL_DEFAULTS);
+});
+
+test("settings: accepted Obsidian versions are read without a migration", () => {
+  const s = memoryStore([
+    [LOCAL_KEYS.version, LOCAL_VERSION],
+    [LOCAL_KEYS.acceptedVersions, ["1.16.0", 2]],
+    [LOCAL_KEYS.versionWarned, "1.16.1"],
+  ]);
+  assert.equal(migrateLocal(s), true);
+  const local = readLocal(s);
+  assert.deepEqual(local.acceptedVersions, ["1.16.0"]);
+  assert.equal(local.versionWarned, "1.16.1");
 });
