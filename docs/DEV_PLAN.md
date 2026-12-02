@@ -45,5 +45,5 @@ Design:
 3. [x] `src/cli.ts` and its unit tests.
 4. [x] Wire it into `main.ts`.
 5. [x] Real-Sync tests use the commands.
-6. [ ] Verify: tests, lint, randomised runs, real-Sync tests, measurements.
+6. [x] Verify: tests, lint, randomised runs, real-Sync tests, measurements.
 7. [ ] Docs (README: CLI usage; DESIGN: layout and CLI), remove plan.
