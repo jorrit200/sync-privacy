@@ -1,6 +1,6 @@
 {
   "name": "sync-privacy",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Keep notes with chosen tags off chosen devices when using Sync.",
   "scripts": {
     "build": "node esbuild.config.mjs && cp manifest.json dist/",
