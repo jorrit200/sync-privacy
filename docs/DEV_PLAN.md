@@ -15,30 +15,38 @@ The hooks also replace instance properties and restore saved originals on unload
 
 ## Approach
 
-- **`src/sync/around.ts`:** a small stacking-safe `around(obj, {method(old) { return wrapper }})` that returns an uninstaller, modelled on `monkey-around` (MIT; credit it in a comment). Implementing it keeps NFR-7 at "no runtime dependencies". Unit tests: stacking order, removing in any order, and removing after another patch was added on top.
+- **`src/sync/around.ts`:** a small stacking-safe `around(obj, {method(old) { return wrapper }})` that returns an uninstaller, modelled on `monkey-around` (MIT, by pjeby; credit it in a comment). Implementing it keeps NFR-7 at "no runtime dependencies".
+  - Each patch wraps the method that is there when it is installed.
+  - Removing a patch whose wrapper is still outermost puts back what it wrapped. Removing one that another patch has wrapped since turns it into a pass-through, which takes itself out of the chain once it is outermost again. The original returns only when every patch is gone.
+  - Differs from `monkey-around` where the hot filter path benefits: an inherited method is captured once at install time instead of being looked up on the prototype on every call (removal still deletes the own property, uncovering the inherited one), and wrappers don't copy the wrapped function's properties. Sync's methods carry none.
+  - Unit tests: stacking order, removing in any order, removing after another patch was added on top, inherited methods.
 - **`src/sync/hooks.ts`, a `SyncHooks` class.** It owns everything Sync-specific:
-  - the shape check (`checkSync`);
-  - waiting for `dataLoaded`;
-  - the four patches (`filter._allowSyncFile`, `_sync`, `saveData`, `setPause`);
-  - the saved-paused state while any feature needs fail-closed;
-  - `changeFilter` for all filter changes.
-- **What a feature registers with it:**
-  - `allow(path, folder)`: `false` blocks, `undefined` has no opinion. Any `false` wins.
-  - `beforeStep()` and `afterStep()`. The step is requeued if any of them asks.
+  - the Sync types and the shape check (`checkSync`);
+  - finding Sync, and waiting for `dataLoaded`;
+  - the four patches (`filter._allowSyncFile`, `_sync`, `saveData`, `setPause`), installed with `around`;
+  - the user's pause choice (local storage), internal pauses, and the saved-paused state while any feature needs fail-closed;
+  - `refilter(fn)`, the only way features change the filter: it runs `fn` inside Sync's `changeFilter` and says whether files were re-queued;
+  - pausing Sync without hooks, when the plugin can't run safely.
+- **What a feature registers with it** (all optional):
+  - `allow(path, folder)`: `false` blocks, `undefined` has no opinion. Any `false` wins, otherwise Sync's own filter decides.
+  - `beforeStep()` and `afterStep()`. The step is requeued if Sync's step or any `afterStep` asks.
   - `needsFailClosed()`: whether Sync must stay paused without the plugin.
-  - Changes to the blocked set go through `hooks.refilter(fn)`, which wraps `changeFilter`.
-- **Layout:**
-  - `src/features/tag-blocking/`: the current engine's tag logic and manifests;
-  - `src/sync/`: hooks, `around` and the Sync types;
-  - `main.ts` wires up the features.
-- **Performance:** keep the filter path allocation-free. With one feature, the layer adds at most one function call per path.
-- **Fakes:** the fake Sync needs no changes. Add a test that a second fake "plugin" patching `_sync` after us keeps working when we unload.
+  - `release()`: on a user disable, inside the final `changeFilter`, drop everything blocked.
+- **Layout**, checked against the code after the settings-versioning phase:
+  - `src/sync/`: `around.ts` and `hooks.ts` (the Sync types, `checkSync`, `SyncHooks`).
+  - `src/features/tag-blocking/`: `tag-blocking.ts` (the `TagBlocking` feature: manifests, the blocked set, holds and pending paths, removing unprotected copies), plus `manifest.ts` and `tags.ts`.
+  - `src/engine.ts` stays the plugin core, `SyncPrivacy`: it loads and saves both settings stores, handles settings from newer versions, owns the status and its listeners, creates `SyncHooks` and the features, and keeps its public API. `main.ts`, the settings tab, the test harness and `test:sync` keep using it unchanged.
+  - Deviation from the first version of this plan ("`main.ts` wires up the features"): since settings versioning, startup and the settings live in the engine, which the tests drive without `main.ts`. Wiring the features in `main.ts` would mean duplicating it in the harness.
+  - `src/settings.ts` and `src/migrations/` stay where they are: both stores are versioned as a whole, for every feature. `settings-tab.ts` stays too.
+- **Performance:** keep the filter path allocation-free: the hooks keep the features with an `allow` in an array, walked with an index loop.
+- **Fakes:** the fake Sync needs no changes. Hooks tests add a second fake "plugin" patching `_sync` and the filter after us, and check it keeps working when we unload.
+- **Lint:** the rule exception for timers in `src/engine.ts` (it runs under Node in the tests) extends to `src/sync/` and `src/features/`.
 
 ## Steps
 
 1. [ ] `around` with tests.
 2. [ ] `SyncHooks` with tests against the fake Sync.
-3. [ ] Move tag blocking onto `SyncHooks`, keeping all requirement tests green.
-4. [ ] Move files into `src/features/tag-blocking/` and `src/sync/`.
+3. [ ] Move the engine onto `SyncHooks`, keeping all requirement tests green.
+4. [ ] Split tag blocking out of the engine into `src/features/tag-blocking/`, with `manifest.ts` and `tags.ts`.
 5. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
 6. [ ] Docs (DESIGN.md layout and hooks), remove plan.
