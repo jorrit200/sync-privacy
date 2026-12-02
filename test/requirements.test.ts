@@ -396,7 +396,7 @@ describe("settings", () => {
     await world.settle();
     assert.ok(!work.has("a.md"), "tracked and blocked as before");
     await home.engine!.setTrackedTags([P, "health"]);
-    assert.deepEqual(home.settings, { version: 1, trackedTags: [P, "health"] });
+    assert.deepEqual(home.settings, { version: 1, trackedTags: ["health", P] });
   });
 
   test("FR-19 saving keeps settings changed elsewhere and settings this version doesn't know", async () => {
@@ -404,7 +404,7 @@ describe("settings", () => {
     // Sync brought a newer file meanwhile, from a device with a newer plugin on the same version.
     home.settings = { version: 1, trackedTags: ["other"], future: { a: 1 } };
     await home.engine!.setTrackedTags([P, "health"]);
-    assert.deepEqual(home.settings, { version: 1, trackedTags: [P, "health"], future: { a: 1 } });
+    assert.deepEqual(home.settings, { version: 1, trackedTags: ["health", P], future: { a: 1 } });
   });
 
   test("FR-19 synced settings from a newer version are read but never overwritten", async () => {
@@ -464,10 +464,10 @@ describe("settings", () => {
     await home.write("h.md", note(["health"]));
     await world.settle();
     await work.engine!.setBlockList([P, "health"]);
-    home.settings = { version: 1, trackedTags: [P, "health"] };
+    home.settings = { version: 1, trackedTags: ["health", P] };
     await home.engine!.reloadSettings();
     await world.settle();
-    assert.deepEqual(home.engine!.status().trackedTags, [P, "health"]);
+    assert.deepEqual(home.engine!.status().trackedTags, ["health", P]);
     assert.equal(work.engine!.status().blockedCount, 1, "home's manifest lists the note");
     home.settings = { version: 99, trackedTags: [P] };
     await home.engine!.reloadSettings();
