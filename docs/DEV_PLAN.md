@@ -24,7 +24,8 @@ The official sample plugin, Tasks, Templater and Quick Switcher++ all lint with 
   - Sync's hooked methods are typed as function properties and called with Sync as `this` explicitly, so the hooks become arrow functions without `const self = this`.
   - The manifest description drops the word "Obsidian", as the store requires: "the core Sync plugin" instead of "Obsidian Sync".
 - **Settings tab: the declarative API.** The lint showed that `PluginSettingTab.display()` is deprecated since 1.13, in favour of `getSettingDefinitions()`. That's the current standard, and `minAppVersion` is 1.15.1, so the tab returns definitions instead of building DOM in `display()`, and `SettingGroup` isn't used directly. As a bonus, its settings appear in Obsidian's settings search.
-  - Groups: **Blocking** (tracked tags, block list, protect locally edited files), then **Status**.
+  - The tab moves to `src/settings-tab.ts`, so `main.ts` keeps only the plugin lifecycle, as the sample plugin's `AGENTS.md` advises.
+  - Groups: **Blocking** (tracked tags, block list, protect locally edited files), then **Status** (Sync hooks, blocked notes, manifests, blocked notes still on this device).
   - Tracked tags and the block list are `render` rows (a text field plus **Apply**), since they apply on a button, not per keystroke. Their drafts live on the tab, not in the DOM.
   - **Protect locally edited files** is a declarative `toggle` control. The tab's `getControlValue`/`setControlValue` map its key to the engine, since the value is in local storage, not `data.json`.
   - Sentence case everywhere, short descriptions, bold for literal UI labels. The button that removes local copies uses `setDestructive()`, which replaces the deprecated `setWarning()`.
@@ -36,6 +37,6 @@ The official sample plugin, Tasks, Templater and Quick Switcher++ all lint with 
 1. [x] Add ESLint with the Obsidian rules and a lint script.
 2. [x] Fix the lint findings, except those in the settings tab, which step 4 rewrites.
 3. [x] Engine change subscription, with tests.
-4. [ ] Settings tab: declarative definitions, groups, copy, live status. Lint passes from here.
+4. [x] Settings tab: declarative definitions, groups, copy, live status. Lint passes from here.
 5. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
 6. [ ] Docs, remove plan.
