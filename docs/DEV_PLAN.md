@@ -34,8 +34,8 @@ The official sample plugin, Tasks, Templater and Quick Switcher++ all lint with 
 ## Steps
 
 1. [x] Add ESLint with the Obsidian rules and a lint script.
-2. [ ] Fix the lint findings, except those in the settings tab, which step 4 rewrites.
-3. [ ] Engine change subscription, with tests.
+2. [x] Fix the lint findings, except those in the settings tab, which step 4 rewrites.
+3. [x] Engine change subscription, with tests.
 4. [ ] Settings tab: declarative definitions, groups, copy, live status. Lint passes from here.
 5. [ ] Verify: tests, randomised runs, real-Sync tests, measurements.
 6. [ ] Docs, remove plan.
