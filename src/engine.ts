@@ -21,7 +21,7 @@ interface FileLike {
 }
 type EventRef = unknown;
 interface Evented {
-  on(name: string, cb: (...args: any[]) => unknown): EventRef;
+  on(name: string, cb: (...args: never[]) => unknown): EventRef;
   offref(ref: EventRef): void;
 }
 export interface AppLike {
@@ -53,6 +53,7 @@ interface ServerFileLike {
   folder: boolean;
   deleted: boolean;
 }
+/** Function members are properties: sync-privacy replaces some and calls the originals with Sync as `this`. */
 interface SyncLike {
   deviceName?: string;
   /** Set by Sync once it has loaded its saved state. */
@@ -61,18 +62,18 @@ interface SyncLike {
   dirty?: boolean;
   filter: {
     filterCache: Record<string, boolean>;
-    allowSyncFile(path: string, folder: boolean): boolean;
-    _allowSyncFile(path: string, folder: boolean): boolean;
+    allowSyncFile: (path: string, folder: boolean) => boolean;
+    _allowSyncFile: (path: string, folder: boolean) => boolean;
   };
   serverFiles: Record<string, ServerFileLike>;
   newServerFiles: ServerFileLike[];
   /** `hash` is cleared when the file changes; `synchash` is the content last exchanged with the server. */
   localFiles: Record<string, { hash: string; synchash?: string }>;
-  changeFilter(fn: (filter: unknown) => void): void;
-  setPause(pause: boolean): void;
-  saveData(): Promise<void>;
-  requestSync(): Promise<void>;
-  _sync(): Promise<boolean>;
+  changeFilter: (fn: (filter: unknown) => void) => void;
+  setPause: (pause: boolean) => void;
+  saveData: () => Promise<void>;
+  requestSync: () => Promise<void>;
+  _sync: () => Promise<boolean>;
 }
 
 export interface Settings {
@@ -111,19 +112,23 @@ export interface Status {
 /** Lists the Sync internals that are missing or not of the expected type. */
 export function checkSync(sync: unknown): string[] {
   if (!sync || typeof sync !== "object") return ["sync plugin instance"];
-  const s = sync as Record<string, any>;
   const problems: string[] = [];
-  const fn = (o: any, k: string, label = k) => typeof o?.[k] !== "function" && problems.push(label);
-  const obj = (o: any, k: string, label = k) => (typeof o?.[k] !== "object" || o[k] === null) && problems.push(label);
-  obj(s, "filter");
-  fn(s.filter, "_allowSyncFile", "filter._allowSyncFile");
-  fn(s.filter, "allowSyncFile", "filter.allowSyncFile");
-  obj(s.filter, "filterCache", "filter.filterCache");
-  if (!Array.isArray(s.newServerFiles)) problems.push("newServerFiles");
-  obj(s, "serverFiles");
-  obj(s, "localFiles");
-  if (typeof s.pause !== "boolean") problems.push("pause");
-  for (const k of ["changeFilter", "setPause", "saveData", "requestSync", "_sync"]) fn(s, k);
+  const field = (o: unknown, k: string): unknown => (o && typeof o === "object" ? (o as Record<string, unknown>)[k] : undefined);
+  const fn = (o: unknown, k: string, label = k) => typeof field(o, k) !== "function" && problems.push(label);
+  const obj = (o: unknown, k: string, label = k) => {
+    const v = field(o, k);
+    if (typeof v !== "object" || v === null) problems.push(label);
+  };
+  const filter = field(sync, "filter");
+  obj(sync, "filter");
+  fn(filter, "_allowSyncFile", "filter._allowSyncFile");
+  fn(filter, "allowSyncFile", "filter.allowSyncFile");
+  obj(filter, "filterCache", "filter.filterCache");
+  if (!Array.isArray(field(sync, "newServerFiles"))) problems.push("newServerFiles");
+  obj(sync, "serverFiles");
+  obj(sync, "localFiles");
+  if (typeof field(sync, "pause") !== "boolean") problems.push("pause");
+  for (const k of ["changeFilter", "setPause", "saveData", "requestSync", "_sync"]) fn(sync, k);
   return problems;
 }
 
@@ -270,9 +275,11 @@ export class SyncPrivacy {
   private teardown(): void {
     const sync = this.sync;
     if (sync) {
-      if (this.originals.allow) sync.filter._allowSyncFile = this.originals.allow;
-      for (const k of ["_sync", "saveData", "setPause"] as const)
-        if (this.originals[k]) (sync as any)[k] = this.originals[k];
+      const { allow, _sync, saveData, setPause } = this.originals;
+      if (allow) sync.filter._allowSyncFile = allow;
+      if (_sync) sync._sync = _sync;
+      if (saveData) sync.saveData = saveData;
+      if (setPause) sync.setPause = setPause;
       sync.filter.filterCache = {};
     }
     this.originals = {};
@@ -372,44 +379,44 @@ export class SyncPrivacy {
 
   private installHooks(): void {
     const sync = this.sync!;
-    const self = this;
-    const allow = sync.filter._allowSyncFile;
+    const filter = sync.filter;
+    const allow = filter._allowSyncFile;
     const _sync = sync._sync;
     const saveData = sync.saveData;
     const setPause = sync.setPause;
     this.originals = { allow, _sync, saveData, setPause };
 
-    sync.filter._allowSyncFile = function (path: string, folder: boolean) {
-      if (self.hooked && !isManifest(path)) {
-        if (self.blocked.has(path)) return false;
-        if ((self.held.has(path) || self.pending.has(path)) && !self.hasPendingDownload(path)) return false;
+    filter._allowSyncFile = (path: string, folder: boolean) => {
+      if (this.hooked && !isManifest(path)) {
+        if (this.blocked.has(path)) return false;
+        if ((this.held.has(path) || this.pending.has(path)) && !this.hasPendingDownload(path)) return false;
       }
-      return allow.call(this, path, folder);
+      return allow.call(filter, path, folder);
     };
-    sync._sync = async function () {
-      await self.beforeStep();
-      const did = await _sync.call(this);
-      const changed = await self.afterStep();
+    sync._sync = async () => {
+      await this.beforeStep();
+      const did = await _sync.call(sync);
+      const changed = await this.afterStep();
       return did || changed;
     };
-    sync.saveData = function () {
-      if (!self.active) return saveData.call(this);
-      const p = this.pause;
-      this.pause = true;
+    sync.saveData = () => {
+      if (!this.active) return saveData.call(sync);
+      const p = sync.pause;
+      sync.pause = true;
       try {
-        return saveData.call(this);
+        return saveData.call(sync);
       } finally {
-        this.pause = p;
+        sync.pause = p;
       }
     };
-    sync.setPause = function (pause: boolean) {
-      if (!self.internalPause) {
-        self.userPaused = pause;
-        self.app.saveLocalStorage(LS + "userPaused", pause);
+    sync.setPause = (pause: boolean) => {
+      if (!this.internalPause) {
+        this.userPaused = pause;
+        this.app.saveLocalStorage(LS + "userPaused", pause);
       }
-      return setPause.call(this, pause);
+      return setPause.call(sync, pause);
     };
-    sync.filter.filterCache = {};
+    filter.filterCache = {};
     this.hooked = true;
   }
 
@@ -537,7 +544,7 @@ export class SyncPrivacy {
       const f = server[p];
       const writtenHere = !f || f.deleted || (me && f.device === me);
       if (!writtenHere) continue;
-      const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p]!.hash === f.hash;
+      const uploaded = !!f && !f.deleted && !!local[p]?.hash && local[p].hash === f.hash;
       if (this.protectLocal || !uploaded) out.delete(p);
     }
     for (const p of this.releasing) out.delete(p);
@@ -579,7 +586,8 @@ export class SyncPrivacy {
     }
     const entries = parse(text);
     if (!entries) return false; // FR-5: keep the last readable contents
-    const before = JSON.stringify(entriesToJSON(this.others.get(path) ?? new Map()));
+    const prev: Entries = this.others.get(path) ?? new Map<string, Set<string>>();
+    const before = JSON.stringify(entriesToJSON(prev));
     this.others.set(path, entries);
     this.manifestUpdated = Date.now();
     if (JSON.stringify(entriesToJSON(entries)) === before) return false;
@@ -591,7 +599,7 @@ export class SyncPrivacy {
 
   private registerEvents(): void {
     const { vault, metadataCache } = this.app;
-    const on = (source: Evented, name: string, cb: (...args: any[]) => unknown) =>
+    const on = (source: Evented, name: string, cb: (...args: never[]) => unknown) =>
       this.refs.push({ source, ref: source.on(name, cb) });
     const touched = (f: FileLike) => {
       if (isManifest(f.path)) return this.onManifestTouched(f.path);
