@@ -11,6 +11,7 @@ How sync-privacy meets [the requirements](REQUIREMENTS.md).
   - `around.ts`: stacking-safe method patching.
 - `src/features/tag-blocking/`: tag blocking, the first feature. `tag-blocking.ts` keeps the manifests, the blocked set, holds and pending paths, and removes unprotected copies. `manifest.ts` is the manifest format, `tags.ts` tag matching.
 - `src/settings.ts` and `src/migrations/`: both settings stores, versioned as a whole for every feature. `src/settings-tab.ts`: the settings tab.
+- `src/cli.ts`: the command line commands (see Command line).
 
 ## Manifests
 
@@ -108,11 +109,26 @@ The settings tab (`src/settings-tab.ts`) uses Obsidian's declarative settings AP
 
 Tracked tags and the block list apply on a button, not per keystroke: an intermediate value while typing would unblock notes.
 
+## Command line
+
+`src/cli.ts` registers three commands with Obsidian's `registerCliHandler` (1.12.2+), modelled on QuickAdd's `registerQuickAddCliHandlers.ts`:
+
+- `sync-privacy` and `sync-privacy:status`: `engine.status()` plus `pluginVersion`, the manifest's version.
+- `sync-privacy:remove-copies`: `engine.removeExistingCopies()`, the same as the settings button, with the removed paths under `removed`. While the hooks aren't active it fails with the reason (not started yet, unexpected Sync internals, per-device settings from a newer version), so a script can tell "nothing to remove" from "couldn't check".
+
+Details:
+- **Answers** are JSON, `{ok, command, …}`. A handler that throws answers `{ok: false, command, error}` instead, so a script always gets JSON.
+- **The engine is read from the plugin on every call**, never captured at registration, so a command never acts on an engine that has been replaced or unloaded.
+- **They're registered in `onload`.** The handlers read nothing until called. Obsidian queues command line calls until layout ready, and removes a plugin's handlers when it unloads, so a reload registers them again. If `registerCliHandler` is missing, nothing is registered.
+- **No commands change settings.** A script or a typo could otherwise unblock notes, switch off protection or lift the version guard. Removing copies is safe to script: it deletes only local copies that Sync's filter keeps from being pushed (see Removing blocked notes).
+- `cli.ts` imports only types from `obsidian`, so it runs under `node:test`.
+
 ## Testing
 
 - `test/sync/` tests `around` (stacking, removal in every order) and `SyncHooks` against the fake Sync, including another plugin's patches made after ours that must keep working when sync-privacy unloads.
 - `test/fake-sync.ts` models Sync's client loop as it is in Obsidian 1.15.1: pending downloads first, then remote deletion of files missing locally, then uploads, smallest first. Like the real client, it records `synchash` on upload and download and keeps its local file records across restarts. `test/fake-sync.test.ts` checks that the fake reproduces the behaviours the design depends on, including the remote-delete trap.
-- `test/requirements.test.ts` covers FR-1 to FR-20 with several fake devices sharing one fake server. Each device's host reports an Obsidian version, so the version guard is tested without importing `obsidian`.
+- `test/requirements.test.ts` covers FR-1 to FR-21 with several fake devices sharing one fake server. FR-21 registers the commands on a fake `registerCliHandler` and runs them. Each device's host reports an Obsidian version, so the version guard is tested without importing `obsidian`.
+- `test/cli.test.ts` covers the command line module on its own: no `registerCliHandler`, errors turned into answers, a replaced engine.
 - `test/settings.test.ts` covers loading, saving and versions of both stores; `test/migrations/` has one test per migration.
 - `scripts/fuzz.ts` (`npm run fuzz`) runs random operations across three fake devices and checks the safety invariants after every step: no note is ever deleted on the server, no tagged version reaches the blocking device, and nothing written on the blocking device is lost. The general run also restarts the blocking device on unverified versions, tries Sync's own resume while held, and accepts versions; it reports how many steps the guard held Sync.
-- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault. It also checks settings saves, external changes and newer settings through the real `loadData`/`saveData`. The version guard is tested by replacing the running engine with one whose host reports an unverified version, then resuming through the settings tab; the protect confirmation by driving the toggle and the modal in the settings tab, which may open in a window of its own.
+- `scripts/test-sync.ts` runs the same kinds of scenario against real Obsidian Sync, using two open vaults and a throwaway remote vault. It reads the status and removes copies through the command line (`obsidian vault=<v> sync-privacy:status`), and drives everything else through `eval`. Its polling treats errors as "not yet", since the commands are briefly missing while the plugin reloads. It also checks settings saves, external changes and newer settings through the real `loadData`/`saveData`. The version guard is tested by replacing the running engine with one whose host reports an unverified version, then resuming through the settings tab; the protect confirmation by driving the toggle and the modal in the settings tab, which may open in a window of its own.

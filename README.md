@@ -56,6 +56,22 @@ In Settings → Sync Privacy, under **Blocking**:
 
 The settings also show up in Obsidian's settings search.
 
+### Command line
+
+The same status, and removing the blocked notes still on a device, work through Obsidian's command line (`obsidian`, Obsidian 1.12.2+). Always name the vault:
+
+```sh
+obsidian vault=<vault> sync-privacy:status        # or just sync-privacy
+obsidian vault=<vault> sync-privacy:remove-copies
+```
+
+Both answer with JSON. `ok` says whether the command succeeded; `error` says why when it didn't.
+
+- **`sync-privacy:status`**: everything under **Status**, plus `pluginVersion`. For example `hooked`, `blockedCount`, `existingCopies` (the paths), `protectLocal`, `obsidianVersion`, `versionHold`.
+- **`sync-privacy:remove-copies`**: does what **Remove local copies** does, and lists the removed paths under `removed`. It fails, removing nothing, while the Sync hooks aren't active.
+
+Settings can't be changed from the command line. Changing the block list, the tracked tags or protection, or resuming Sync on an unverified version, stays a deliberate action in the settings.
+
 What to expect:
 
 - **Tagging a note** lists it in that device's manifest within a second. The note itself is uploaded only after the manifest.

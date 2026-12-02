@@ -1,4 +1,5 @@
 import { Notice, Plugin, apiVersion } from "obsidian";
+import { registerCli } from "./cli.ts";
 import { type AppLike, SyncPrivacy } from "./engine.ts";
 import { SyncPrivacySettingTab } from "./settings-tab.ts";
 
@@ -16,6 +17,8 @@ export default class SyncPrivacyPlugin extends Plugin {
       hashFile: (p) => this.hashFile(p),
     });
     this.addSettingTab(new SyncPrivacySettingTab(this.app, this));
+    // Obsidian queues command line calls until layout ready, and removes these handlers on unload.
+    registerCli(this);
     this.app.workspace.onLayoutReady(() => void this.engine.start());
   }
 

@@ -10,7 +10,7 @@
 
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { copyFile } from "node:fs/promises";
+import { copyFile, readFile } from "node:fs/promises";
 import { before, test } from "node:test";
 import { promisify } from "node:util";
 
@@ -31,12 +31,26 @@ async function evalIn<T = unknown>(vault: string, body: string): Promise<T> {
   return JSON.parse(line.slice(3)) as T;
 }
 
+/** Runs one of sync-privacy's command line commands in a vault and returns its JSON answer. */
+async function cli<T>(vault: string, command: string): Promise<T & { ok: boolean; error?: string }> {
+  const { stdout } = await run("obsidian", [`vault=${vault}`, command], { maxBuffer: 1 << 24 });
+  const out = stdout.trim();
+  if (!out.startsWith("{")) throw new Error(`${vault} ${command}: ${out}`);
+  return JSON.parse(out) as T & { ok: boolean; error?: string };
+}
+
+/** Polls `fn` until `ok`. Errors count as not yet: a command is briefly not found while the plugin reloads. */
 async function until<T>(what: string, fn: () => Promise<T>, ok: (v: T) => boolean, timeout = TIMEOUT): Promise<T> {
   const start = Date.now();
-  let last: T;
+  let last: unknown;
   for (;;) {
-    last = await fn();
-    if (ok(last)) return last;
+    try {
+      const v = await fn();
+      if (ok(v)) return v;
+      last = v;
+    } catch (e) {
+      last = e instanceof Error ? e.message : e;
+    }
     if (Date.now() - start > timeout) throw new Error(`timed out waiting for ${what}; last: ${JSON.stringify(last)}`);
     await new Promise((r) => setTimeout(r, 1000));
   }
@@ -49,8 +63,30 @@ const read = (v: string, path: string) =>
   evalIn<string | null>(v, `try{return await app.vault.adapter.read(${JSON.stringify(path)})}catch{return null}`);
 const serverHas = (v: string, path: string) =>
   evalIn<boolean>(v, `const f=s.serverFiles[${JSON.stringify(path)}];return !!f&&!f.deleted`);
-type Status = { blockedCount: number; existingCopies: string[]; hooked: boolean; blockList: string[]; trackedTags: string[]; settingsReadOnly: boolean };
-const status = (v: string) => evalIn<Status>(v, "return e.status()");
+type Status = {
+  pluginVersion: string;
+  hooked: boolean;
+  blockedCount: number;
+  existingCopies: string[];
+  blockList: string[];
+  trackedTags: string[];
+  protectLocal: boolean;
+  settingsReadOnly: boolean;
+  obsidianVersion: string;
+  versionAccepted: boolean;
+  versionHold: boolean;
+};
+const status = async (v: string) => {
+  const s = await cli<Status>(v, "sync-privacy:status");
+  if (!s.ok) throw new Error(`${v} status: ${s.error}`);
+  return s;
+};
+/** Removes the existing copies through the command line, and returns the removed paths. */
+const removeCopies = async (v: string) => {
+  const r = await cli<{ removed: string[] }>(v, "sync-privacy:remove-copies");
+  assert.ok(r.ok, r.error);
+  return r.removed;
+};
 const idle = (v: string) =>
   until(
     `${v} synced`,
@@ -72,6 +108,18 @@ before(async () => {
   await evalIn(WORK, `await e.setTrackedTags([${JSON.stringify(P)}]);await e.setBlockList([${JSON.stringify(P)}]);await e.setProtectLocal(true)`);
   await idle(HOME);
   await idle(WORK);
+});
+
+test("the command line offers the status and removing copies, nothing that changes settings", async () => {
+  const { stdout } = await run("obsidian", [`vault=${WORK}`, "help", "sync-privacy"]);
+  const commands = [...stdout.matchAll(/^\s*(sync-privacy\S*?)(?=\s|\[)/gm)].map((m) => m[1]).sort();
+  assert.deepEqual(commands, ["sync-privacy", "sync-privacy:remove-copies", "sync-privacy:status"], stdout);
+  const manifest = JSON.parse(await readFile("dist/manifest.json", "utf8")) as { version: string };
+  for (const command of ["sync-privacy", "sync-privacy:status"]) {
+    const s = await cli<Status & { command: string }>(WORK, command);
+    assert.deepEqual([s.ok, s.command, s.pluginVersion, s.hooked], [true, command, manifest.version, true]);
+  }
+  assert.deepEqual(await removeCopies(HOME), [], "a device that blocks nothing has no copies to remove");
 });
 
 test("a new tagged note reaches the server but not the blocking device", async () => {
@@ -111,7 +159,7 @@ test("removing existing copies deletes them only locally", async () => {
   await write(HOME, p, note([P], "private"));
   await idle(HOME);
   await until("blocked on work", () => status(WORK), (s) => s.existingCopies.includes(p));
-  await evalIn(WORK, "return await e.removeExistingCopies()");
+  assert.ok((await removeCopies(WORK)).includes(p));
   await idle(WORK);
   await idle(HOME);
   assert.equal(await read(WORK, p), null);
@@ -153,7 +201,7 @@ test("disabling the plugin downloads blocked notes; re-enabling blocks again", a
   await run("obsidian", [`vault=${WORK}`, "plugin:enable", "id=sync-privacy"]);
   await until("hooked again", () => status(WORK), (s) => s.hooked && s.blockList.includes(P));
   await until("listed as existing copy", () => status(WORK), (s) => s.existingCopies.includes(p));
-  await evalIn(WORK, "return await e.removeExistingCopies()");
+  assert.ok((await removeCopies(WORK)).includes(p));
   await idle(WORK);
   await idle(WORK);
   assert.equal(await read(WORK, p), null, "stays removed");
@@ -259,6 +307,8 @@ test("version guard: an unverified version keeps the blocking device paused unti
       `e.unload();const n=new e.constructor({...e.host,appVersion:${JSON.stringify(version)}});sp.engine=n;await n.start();return n.status().versionHold`,
     );
     assert.equal(held, true);
+    const heldStatus = await status(WORK);
+    assert.deepEqual([heldStatus.obsidianVersion, heldStatus.versionHold], [version, true], "the command line reads the running engine");
     assert.equal(await evalIn(WORK, "return s.pause"), true, "Sync paused");
 
     await run("obsidian", [`vault=${WORK}`, "sync", "on"]);
@@ -277,11 +327,9 @@ test("version guard: an unverified version keeps the blocking device paused unti
     assert.match(shown.desc, new RegExp(`${version.replace(/[.]/g, "\\.")}: not verified`));
     assert.equal(shown.buttons, 1);
     await until("work downloads the plain note", () => read(WORK, plain), (c) => c === note([], "plain"));
-    const st = await evalIn<{ hold: boolean; accepted: boolean; pause: boolean }>(
-      WORK,
-      "const x=sp.engine.status();return {hold:x.versionHold,accepted:x.versionAccepted,pause:s.pause}",
-    );
-    assert.deepEqual(st, { hold: false, accepted: true, pause: false });
+    const st = await status(WORK);
+    assert.deepEqual([st.versionHold, st.versionAccepted], [false, true]);
+    assert.equal(await evalIn(WORK, "return s.pause"), false, "Sync runs");
     await idle(WORK);
     assert.equal(await read(WORK, tagged), null, "blocked notes stay blocked");
     assert.ok(await serverHas(HOME, tagged));
@@ -292,7 +340,8 @@ test("version guard: an unverified version keeps the blocking device paused unti
         `document.querySelectorAll(".notice").forEach(n=>n.textContent.includes(${JSON.stringify(version)})&&n.remove())`,
     );
     await run("obsidian", [`vault=${WORK}`, "plugin:reload", "id=sync-privacy"]);
-    await until("hooked again on the verified version", () => evalIn<{ hooked: boolean; pause: boolean; hold: boolean }>(WORK, "const x=e.status();return {hooked:x.hooked,pause:s.pause,hold:x.versionHold}"), (x) => x.hooked && !x.pause && !x.hold);
+    await until("hooked again on the verified version", () => status(WORK), (x) => x.hooked && !x.versionHold && x.obsidianVersion !== version);
+    await until("Sync runs again", () => evalIn<boolean>(WORK, "return s.pause"), (pause) => !pause);
   }
 });
 
@@ -308,23 +357,23 @@ test("switching protection off asks first: cancel keeps it on, confirming remove
   const toggle = `const t=()=>item("Protect locally edited files").querySelector(".checkbox-container");`;
   const modal = `const m=modal("Stop protecting local edits?");const r={title:m?.querySelector(".modal-title")?.textContent,text:m?.querySelector(".modal-content")?.textContent};`;
   try {
-    const cancelled = await inSettings<{ title: string; text: string; on: boolean; protect: boolean }>(
+    const cancelled = await inSettings<{ title: string; text: string; on: boolean }>(
       WORK,
       `${toggle}t().click();await wait(1000);${modal}press(m,"Cancel");await wait(500);` +
-        `return {...r,on:t().classList.contains("is-enabled"),protect:e.status().protectLocal}`,
+        `return {...r,on:t().classList.contains("is-enabled")}`,
     );
     assert.equal(cancelled.title, "Stop protecting local edits?");
     const n = removable.length;
     assert.ok(cancelled.text.includes(n === 1 ? "1 blocked note is removed" : `${n} blocked notes are removed`), cancelled.text);
-    assert.deepEqual([cancelled.on, cancelled.protect], [true, true], "cancel keeps protection on");
+    assert.deepEqual([cancelled.on, (await status(WORK)).protectLocal], [true, true], "cancel keeps protection on");
     assert.notEqual(await read(WORK, p), null);
 
-    const confirmed = await inSettings<{ on: boolean; protect: boolean }>(
+    const confirmed = await inSettings<{ on: boolean }>(
       WORK,
       `${toggle}t().click();await wait(1000);${modal}press(m,"Remove them");await wait(500);` +
-        `return {on:t().classList.contains("is-enabled"),protect:e.status().protectLocal}`,
+        `return {on:t().classList.contains("is-enabled")}`,
     );
-    assert.deepEqual(confirmed, { on: false, protect: false });
+    assert.deepEqual([confirmed.on, (await status(WORK)).protectLocal], [false, false]);
     await until("removed on work", () => read(WORK, p), (c) => c === null);
     await idle(WORK);
     await idle(HOME);

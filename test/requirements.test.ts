@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { registerCli } from "../src/cli.ts";
 import { type Status } from "../src/engine.ts";
 import { type Device, World, note } from "./harness.ts";
 
@@ -761,6 +762,86 @@ describe("status", () => {
     assert.equal(work.engine!.status().blockedCount, 6);
     assert.ok(times.length >= 2, `called ${times.length} times`);
     for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 490, `calls ${times[i] - times[i - 1]} ms apart`);
+  });
+});
+
+describe("command line", () => {
+  type Answer = { ok: boolean; command: string; error?: string; removed?: string[] } & Partial<Status> & { pluginVersion?: string };
+
+  /** Registers the CLI commands as Obsidian would for `d`'s plugin, and returns a way to run them. */
+  function cli(d: Device) {
+    const handlers = new Map<string, (params: Record<string, string>) => string | Promise<string>>();
+    const plugin = {
+      manifest: { version: "0.0.0-test" },
+      get engine() {
+        return d.engine!;
+      },
+      registerCliHandler(command: string, _description: string, _flags: unknown, handler: (params: Record<string, string>) => string | Promise<string>) {
+        handlers.set(command, handler);
+      },
+    };
+    assert.equal(registerCli(plugin), true);
+    const run = async (command: string): Promise<Answer> => {
+      const h = handlers.get(command);
+      assert.ok(h, `${command} is registered`);
+      return JSON.parse(await h({})) as Answer;
+    };
+    return { commands: [...handlers.keys()].sort(), run };
+  }
+
+  test("FR-21 status is the settings tab's status as JSON, with the plugin version", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([], "plain"));
+    await world.settle();
+    await home.write("e.md", note([P], "private"));
+    await world.settle();
+    const { run } = cli(work);
+    for (const command of ["sync-privacy", "sync-privacy:status"]) {
+      const a = await run(command);
+      assert.deepEqual(a, { ok: true, command, pluginVersion: "0.0.0-test", ...work.engine!.status() });
+      assert.equal(a.blockedCount, 1);
+      assert.deepEqual(a.existingCopies, ["e.md"]);
+    }
+  });
+
+  test("FR-21 remove-copies removes existing copies locally only and lists them", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([], "plain"));
+    await world.settle();
+    await home.write("e.md", note([P], "private"));
+    await world.settle();
+    const { run } = cli(work);
+    assert.deepEqual(await run("sync-privacy:remove-copies"), { ok: true, command: "sync-privacy:remove-copies", removed: ["e.md"] });
+    await world.settle();
+    assert.ok(!work.has("e.md"));
+    assert.equal(home.read("e.md"), note([P], "private"));
+    assert.ok(!deletedOnServer(world, "e.md"));
+    assert.deepEqual((await run("sync-privacy:status")).existingCopies, []);
+    assert.deepEqual((await run("sync-privacy:remove-copies")).removed, [], "nothing left to remove");
+  });
+
+  test("FR-21 remove-copies fails, removing nothing, while the hooks aren't active", async () => {
+    const { world, home, work } = await setup();
+    await home.write("e.md", note([], "plain"));
+    await world.settle();
+    await home.write("e.md", note([P], "private"));
+    await world.settle();
+    await work.quit();
+    await work.boot("missing");
+    (work.sync.filter as { _allowSyncFile?: unknown })._allowSyncFile = undefined;
+    await work.enable();
+    const { run } = cli(work);
+    const a = await run("sync-privacy:remove-copies");
+    assert.equal(a.ok, false);
+    assert.match(a.error ?? "", /_allowSyncFile/);
+    assert.ok(work.has("e.md"), "nothing removed");
+    const s = await run("sync-privacy:status");
+    assert.deepEqual([s.ok, s.hooked], [true, false], "status still answers");
+  });
+
+  test("FR-21 nothing that changes settings is available on the command line", async () => {
+    const { work } = await setup();
+    assert.deepEqual(cli(work).commands, ["sync-privacy", "sync-privacy:remove-copies", "sync-privacy:status"]);
   });
 });
 

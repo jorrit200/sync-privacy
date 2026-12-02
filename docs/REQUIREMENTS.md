@@ -68,6 +68,9 @@ sync-privacy is an Obsidian plugin that adds privacy controls on top of [Obsidia
 ### Status
 
 - **FR-17 Status.** The settings tab shows: whether the hooks are active, the number of notes blocked on this device, the existing copies of FR-11, whether local edits are protected (FR-18), when this device last read or wrote a manifest, and the Obsidian version with whether it is verified, accepted or holding Sync paused (FR-20).
+- **FR-21 Command line.** The status (FR-17) and removing existing copies (FR-11) are available through Obsidian's command line (`obsidian`), as JSON.
+  - Every command answers with whether it succeeded, and why not when it didn't. Removing copies fails, removing nothing, while the hooks aren't active.
+  - Nothing that changes settings is available there: the block list, tracked tags, protection of local edits and accepting a version stay actions in the settings tab.
 
 ## Non-functional requirements
 
