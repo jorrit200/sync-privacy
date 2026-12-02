@@ -59,6 +59,7 @@ What to expect:
 - **Removing a tag, or removing a tag from the block list**, makes the blocking device download the note.
 - **Notes you write on the blocking device** itself sync normally, even with a blocked tag, while local edits are protected. Unprotected, they disappear from it moments after they're uploaded and another device has listed them.
 - **Sync on a blocking device starts paused** and resumes once the plugin has loaded. If the plugin is missing or Sync looks different after an Obsidian update, Sync stays paused, so nothing is downloaded or deleted. Disabling the plugin in settings downloads the blocked notes and turns this off.
+- **Settings saved by a newer version of the plugin** are used but not changed. Tracked tags saved by a newer version on another device are locked until you update the plugin here. If this device's own settings come from a newer version, for example after downgrading, blocking is off and Sync stays paused until you update.
 
 ## Limits
 
@@ -71,6 +72,7 @@ What to expect:
 
 ```sh
 npm test            # unit and requirement tests against a fake Obsidian and fake Sync
+npm run fuzz        # randomised safety runs across fake devices; ends with "failures 0"
 npm run typecheck
 npm run lint        # ESLint with Obsidian's official rules (eslint-plugin-obsidianmd)
 npm run measure     # NFR measurements

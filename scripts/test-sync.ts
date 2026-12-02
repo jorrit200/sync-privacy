@@ -49,7 +49,8 @@ const read = (v: string, path: string) =>
   evalIn<string | null>(v, `try{return await app.vault.adapter.read(${JSON.stringify(path)})}catch{return null}`);
 const serverHas = (v: string, path: string) =>
   evalIn<boolean>(v, `const f=s.serverFiles[${JSON.stringify(path)}];return !!f&&!f.deleted`);
-const status = (v: string) => evalIn<{ blockedCount: number; existingCopies: string[]; hooked: boolean; blockList: string[] }>(v, "return e.status()");
+type Status = { blockedCount: number; existingCopies: string[]; hooked: boolean; blockList: string[]; trackedTags: string[]; settingsReadOnly: boolean };
+const status = (v: string) => evalIn<Status>(v, "return e.status()");
 const idle = (v: string) =>
   until(
     `${v} synced`,
@@ -192,4 +193,41 @@ test("unprotected: notes written here upload, then are removed locally only, and
   } finally {
     await evalIn(WORK, "await e.setProtectLocal(true)");
   }
+});
+
+test("settings: saves keep unknown keys, changes on disk apply, and newer settings are never written", async () => {
+  const dataPath = `app.vault.configDir+"/plugins/sync-privacy/data.json"`;
+  const readData = () => evalIn<Record<string, unknown>>(HOME, `return JSON.parse(await app.vault.adapter.read(${dataPath}))`);
+  /** Writes data.json behind the plugin's back, as Sync would, and tells the plugin. */
+  const external = (data: unknown) =>
+    evalIn(HOME, `await app.vault.adapter.write(${dataPath},${JSON.stringify(JSON.stringify(data))});await sp.onExternalSettingsChange()`);
+  const tracked = () => status(HOME).then((s) => s.trackedTags);
+  try {
+    assert.deepEqual(await readData(), { version: 1, trackedTags: [P] });
+    for (const v of [HOME, WORK]) assert.equal(await evalIn(v, `return app.loadLocalStorage("sync-privacy:version")`), 1, v);
+
+    await external({ version: 1, trackedTags: ["e2e-extra", P], future: { id } });
+    assert.deepEqual(await tracked(), ["e2e-extra", P], "a change on disk applies");
+    await evalIn(HOME, `await e.setTrackedTags([${JSON.stringify(P)}])`);
+    assert.deepEqual(await readData(), { version: 1, trackedTags: [P], future: { id } }, "a save keeps unknown keys");
+
+    const newer = { version: 99, trackedTags: [P, "e2e-newer"] };
+    await external(newer);
+    assert.equal((await status(HOME)).settingsReadOnly, true);
+    assert.deepEqual(await tracked(), ["e2e-newer", P], "understood settings are used");
+    await evalIn(HOME, "await e.setTrackedTags([])");
+    assert.deepEqual(await readData(), newer, "never written");
+    const tab = await evalIn<{ disabled: boolean; warning: string }>(
+      HOME,
+      `app.setting.open();app.setting.openTabById("sync-privacy");await new Promise(r=>setTimeout(r,500));` +
+        `const el=app.setting.activeTab.containerEl;const r={disabled:el.querySelector("input[type=text]").disabled,warning:el.querySelector(".mod-warning")?.textContent??""};` +
+        `app.setting.close();return r`,
+    );
+    assert.equal(tab.disabled, true, "the settings tab locks the tracked tags");
+    assert.match(tab.warning, /newer version/);
+  } finally {
+    await external({ version: 1, trackedTags: [P] });
+  }
+  assert.equal((await status(HOME)).settingsReadOnly, false);
+  assert.deepEqual(await tracked(), [P]);
 });

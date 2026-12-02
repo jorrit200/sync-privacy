@@ -6,10 +6,11 @@
     "build": "node esbuild.config.mjs && cp manifest.json dist/",
     "dev": "node esbuild.config.mjs --watch",
     "typecheck": "tsc -p tsconfig.json",
-    "test": "node --test \"test/*.test.ts\"",
+    "test": "node --test \"test/**/*.test.ts\"",
     "measure": "node scripts/measure.ts",
     "test:sync": "node --test --test-concurrency=1 --test-timeout=600000 scripts/test-sync.ts",
-    "lint": "eslint ."
+    "lint": "eslint .",
+    "fuzz": "node scripts/fuzz.ts"
   },
   "repository": {
     "type": "git",
