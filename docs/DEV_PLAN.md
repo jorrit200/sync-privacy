@@ -23,7 +23,7 @@ No functional requirement changes.
 
 ## Steps
 
-- [ ] add MIT license
+- [x] add MIT license
 - [ ] follow Obsidian's description rules in the manifest
 - [ ] add versions.json and an npm version hook that keeps manifest and versions.json in step
 - [ ] set version 1.0.0
