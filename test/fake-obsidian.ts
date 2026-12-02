@@ -3,7 +3,9 @@
 
 import { FakeSync, type FakeServer, type SyncData, type SyncDisk } from "./fake-sync.ts";
 
-type Handler = (...args: any[]) => unknown;
+type Handler = (...args: unknown[]) => unknown;
+/** What callers pass: a handler typed for one event's arguments. */
+type Listener = (...args: never[]) => unknown;
 interface EventRef {
   e: Events;
   name: string;
@@ -12,13 +14,14 @@ interface EventRef {
 
 class Events {
   private handlers = new Map<string, Set<EventRef>>();
-  on(name: string, fn: Handler): EventRef {
-    const ref = { e: this, name, fn };
+  on(name: string, fn: Listener): EventRef {
+    // Like Obsidian's own event bus, arguments are typed per event only by convention.
+    const ref = { e: this, name, fn: fn as Handler };
     if (!this.handlers.has(name)) this.handlers.set(name, new Set());
     this.handlers.get(name)!.add(ref);
     return ref;
   }
-  off(name: string, fn: Handler): void {
+  off(name: string, fn: Listener): void {
     for (const r of this.handlers.get(name) ?? []) if (r.fn === fn) this.handlers.get(name)!.delete(r);
   }
   offref(ref: EventRef): void {
@@ -59,19 +62,19 @@ export function parseMetadata(content: string): CachedMetadata {
   const fm = /^---\n([\s\S]*?)\n---\n?/.exec(content);
   if (fm) {
     body = content.slice(fm[0].length);
-    const lines = fm[1]!.split("\n");
+    const lines = fm[1].split("\n");
     const i = lines.findIndex((l) => /^tags:/.test(l));
     if (i >= 0) {
-      const inline = lines[i]!.slice(5).trim();
+      const inline = lines[i].slice(5).trim();
       let tags: string[] = [];
       if (inline.startsWith("[")) tags = inline.slice(1, -1).split(",").map((t) => t.trim());
       else if (inline) tags = [inline];
-      else for (let j = i + 1; j < lines.length && /^\s+- /.test(lines[j]!); j++) tags.push(lines[j]!.replace(/^\s+- /, "").trim());
+      else for (let j = i + 1; j < lines.length && /^\s+- /.test(lines[j]); j++) tags.push(lines[j].replace(/^\s+- /, "").trim());
       cache.frontmatter = { tags: tags.filter(Boolean) };
     }
   }
   body = body.replace(/^```[\s\S]*?^```/gm, "");
-  const inline = [...body.matchAll(/(?:^|\s)(#[\p{L}\p{N}_/-]+)/gu)].map((m) => ({ tag: m[1]! }));
+  const inline = [...body.matchAll(/(?:^|\s)(#[\p{L}\p{N}_/-]+)/gu)].map((m) => ({ tag: m[1] }));
   if (inline.length) cache.tags = inline;
   return cache;
 }
@@ -130,7 +133,7 @@ class FakeVault extends Events {
     if (c === undefined) throw new Error("ENOENT " + file.path);
     return c;
   }
-  cachedRead = this.read;
+  cachedRead = (file: TFile): Promise<string> => this.read(file);
   async create(path: string, data: string): Promise<TFile> {
     if (this.files.has(path)) throw new Error("File already exists.");
     this.write(path, data);

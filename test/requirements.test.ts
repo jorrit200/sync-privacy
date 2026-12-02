@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
+import { type Status } from "../src/engine.ts";
 import { type Device, World, note } from "./harness.ts";
 
 const P = "personal";
@@ -407,7 +408,7 @@ describe("safety", () => {
     for (const p of paths) await home.write(p, note([P], p));
     await world.settle();
     for (let step = 0; step < 150; step++) {
-      const p = paths[rnd(paths.length)]!;
+      const p = paths[rnd(paths.length)];
       switch (rnd(8)) {
         case 0: await home.write(p, note([P], "edit " + step)); break;
         case 1: await home.write(p, note([], "edit " + step)); break;
@@ -486,4 +487,54 @@ describe("status", () => {
     assert.deepEqual(s.existingCopies, ["e.md"]);
     assert.equal(typeof s.manifestUpdated, "number");
   });
+
+  test("FR-17 status changes are reported while subscribed", async () => {
+    const { world, home, work } = await setup();
+    const seen: Status[] = [];
+    const unsubscribe = work.engine!.onChange((s) => seen.push(s));
+    await home.write("g.md", note([P]));
+    await world.settle();
+    await waitFor(() => seen.at(-1)?.blockedCount === 1);
+    await work.write("g.md", "a copy made here");
+    await waitFor(() => seen.at(-1)?.existingCopies.length === 1);
+    await work.engine!.removeExistingCopies();
+    await waitFor(() => seen.at(-1)?.existingCopies.length === 0);
+
+    unsubscribe();
+    const count = seen.length;
+    await home.write("h.md", note([P]));
+    await world.settle();
+    await sleep(600);
+    assert.equal(work.engine!.status().blockedCount, 2);
+    assert.equal(seen.length, count, "no calls after unsubscribing");
+  });
+
+  test("FR-17 status listeners are called at most every 500 ms, and only on a change", async () => {
+    const { world, home, work } = await setup();
+    const times: number[] = [];
+    work.engine!.onChange(() => times.push(Date.now()));
+    await work.write("untagged.md", note([]));
+    await world.settle();
+    await sleep(600);
+    assert.equal(times.length, 0, "an unblocked note changes nothing the status shows");
+    for (let i = 0; i < 6; i++) {
+      await home.write(`burst ${i}.md`, note([P]));
+      await world.settle();
+      await sleep(150);
+    }
+    await sleep(600);
+    assert.equal(work.engine!.status().blockedCount, 6);
+    assert.ok(times.length >= 2, `called ${times.length} times`);
+    for (let i = 1; i < times.length; i++) assert.ok(times[i] - times[i - 1] >= 490, `calls ${times[i] - times[i - 1]} ms apart`);
+  });
 });
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) assert.fail("condition not reached in time");
+    await sleep(20);
+  }
+}
