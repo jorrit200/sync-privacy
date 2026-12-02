@@ -4,7 +4,9 @@ An Obsidian plugin that adds privacy controls on top of [Obsidian Sync](https://
 
 **Tag-based blocking**: a device can refuse to download notes that carry certain tags, while your other devices sync them as usual. For example, keep `#personal` notes off a work laptop.
 
-> **Status: first draft.** It relies on undocumented internals of Obsidian Sync (verified on Obsidian 1.15.1). It checks them at startup, and on other Obsidian versions keeps Sync paused on a blocking device until you resume it. Try it on a throwaway vault first.
+> sync-privacy relies on undocumented internals of Obsidian Sync, verified on Obsidian 1.15.1. It checks them at startup, and on other Obsidian versions keeps Sync paused on a blocking device until you resume it. Try it on a throwaway vault first.
+>
+> This is a community plugin. It isn't made or endorsed by Obsidian.
 
 ## How it works
 
@@ -21,18 +23,31 @@ If note titles are sensitive too, use a separate vault.
 
 ## Install
 
-No release yet. Build it and copy it into each vault:
+**Install it on every device that writes notes**, including phones. A note tagged on a device without the plugin is never listed, so a blocking device downloads it.
 
-```sh
-npm install
-npm run build
-mkdir -p "<vault>/.obsidian/plugins/sync-privacy"
-cp dist/main.js dist/manifest.json "<vault>/.obsidian/plugins/sync-privacy/"
-```
+- **BRAT:** install the [BRAT](https://obsidian.md/plugins?id=obsidian42-brat) plugin, choose **Add beta plugin** and enter `jorrit200/sync-privacy`.
+- **Manually:** download `main.js` and `manifest.json` from the [latest release](https://github.com/jorrit200/sync-privacy/releases/latest) into `<vault>/.obsidian/plugins/sync-privacy/`.
+- **From source:**
+
+  ```sh
+  npm install
+  npm run build
+  mkdir -p "<vault>/.obsidian/plugins/sync-privacy"
+  cp dist/main.js dist/manifest.json "<vault>/.obsidian/plugins/sync-privacy/"
+  ```
 
 Then enable **Sync Privacy** under Settings → Community plugins.
 
-**Install it on every device that writes notes**, including phones. A note tagged on a device without the plugin is never listed, so a blocking device downloads it.
+The plugin uses only APIs that exist on mobile, but it has been tested on desktop only so far.
+
+## What it changes
+
+- **Network:** none of its own. It only changes what Obsidian Sync downloads and uploads.
+- **Obsidian Sync:** it patches Sync's internal file filter so blocked notes are skipped, and pauses Sync on a blocking device until the plugin has loaded. If Sync's internals look different than expected, it does nothing and keeps Sync paused on a blocking device.
+- **Files in your vault:**
+  - each device writes its own manifest note to `sync-privacy/`, which syncs like any note;
+  - it deletes notes only on a blocking device, and only there: blocked copies when you press **Remove local copies** or run `sync-privacy:remove-copies`, and blocked notes the server already has when **Protect locally edited files** is off. It never deletes anything on the server or on your other devices.
+- **Settings:** tracked tags are synced in the plugin's `data.json`. The block list and protection are stored per device in Obsidian's local storage and never synced.
 
 ## Use
 
@@ -101,5 +116,14 @@ npm run test:sync   # end-to-end against real Obsidian Sync (see below)
 ```
 
 `npm run test:sync` needs two vaults open in Obsidian, connected to the same **throwaway** remote vault, with community plugins enabled and the plugin installed. They are named by `SP_HOME_VAULT` and `SP_WORK_VAULT` (default `sp-test-home` and `sp-test-work`). The test installs the current build into both, reloads the plugin, and writes notes under `sp-e2e/`.
+
+### Releasing
+
+```sh
+npm version <x.y.z>       # updates package.json, manifest.json and versions.json, commits and tags
+git push --follow-tags
+```
+
+The tag starts the release workflow: it checks the tag matches the manifest, runs the checks, builds, attests `main.js` and `manifest.json`, and creates a draft release. Publish the draft on GitHub.
 
 See [docs/REQUIREMENTS.md](docs/REQUIREMENTS.md) and [docs/DESIGN.md](docs/DESIGN.md).

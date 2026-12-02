@@ -1,7 +1,7 @@
 {
   "name": "sync-privacy",
-  "version": "0.0.0",
-  "description": "Privacy controls for Obsidian Sync: keep notes with chosen tags off chosen devices",
+  "version": "1.0.0",
+  "description": "Keep notes with chosen tags off chosen devices when using Sync.",
   "scripts": {
     "build": "node esbuild.config.mjs && cp manifest.json dist/",
     "dev": "node esbuild.config.mjs --watch",
@@ -10,7 +10,8 @@
     "measure": "node scripts/measure.ts",
     "test:sync": "node --test --test-concurrency=1 --test-timeout=600000 scripts/test-sync.ts",
     "lint": "eslint .",
-    "fuzz": "node scripts/fuzz.ts"
+    "fuzz": "node scripts/fuzz.ts",
+    "version": "node scripts/version-bump.ts && git add manifest.json versions.json"
   },
   "repository": {
     "type": "git",

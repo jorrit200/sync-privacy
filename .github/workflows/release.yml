@@ -1,0 +1,61 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "[0-9]+.[0-9]+.[0-9]+"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: "24.x"
+          cache: npm
+
+      - name: Check the tag matches the manifest
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          version="$(node -p 'require("./manifest.json").version')"
+          if [ "$tag" != "$version" ]; then
+            echo "tag $tag does not match manifest version $version" >&2
+            exit 1
+          fi
+          node -e 'const v=require("./versions.json"); if (!v[process.argv[1]]) { console.error("versions.json has no entry for " + process.argv[1]); process.exit(1) }' "$version"
+
+      - name: Install
+        run: npm ci
+
+      - name: Test
+        run: |
+          npm run typecheck
+          npm run lint
+          npm test
+
+      - name: Build
+        run: npm run build
+
+      - name: Attest
+        uses: actions/attest@v4
+        with:
+          subject-path: |
+            dist/main.js
+            dist/manifest.json
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          tag="${GITHUB_REF#refs/tags/}"
+          gh release create "$tag" \
+            --title="$tag" \
+            --draft \
+            --generate-notes \
+            dist/main.js dist/manifest.json
